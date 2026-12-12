@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { auth, authEndpoints } from './auth';
+export { MusicSession } from './auth';
 import { authorize, Failure, parameters, respond } from './http';
 import { operations } from './operations';
 import { json, serialize } from './results';
@@ -9,9 +11,11 @@ async function handle(req: Request, env: Bindings) {
   const url = new URL(req.url);
   const path = url.pathname;
   if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
+  if (path.startsWith('/api/auth/')) return auth(req, env);
   if (req.method === 'GET') {
     if (path === '/') return json({ name: 'YouTube Music API', endpoints: '/api/music', openapi: '/openapi.json', health: '/health' });
-    if (path === '/health') return json({ ok: true, version: '1.0.0', operations: operations.size });
+    if (path === '/health') return json({ ok: true, version: '1.0.0', operations: operations.size, auth_operations: authEndpoints.length });
+    if (path === '/api/auth') return json({ok:true,data:authEndpoints.map(([method,path,summary])=>({method,path,summary}))});
     if (path === '/api/music') return json({ ok: true, data: catalog() });
     if (path === '/openapi.json') return json(openapi(!!env.API_KEY));
   }
@@ -21,9 +25,9 @@ async function handle(req: Request, env: Bindings) {
   if (!op.methods.includes(req.method)) {
     throw new Failure(405, 'METHOD_NOT_ALLOWED', '该接口支持 ' + op.methods.join('、') + '。');
   }
-  const admin = await authorize(req, env, op.access);
+  const {admin, google} = await authorize(req, env, op.access, name === 'cover');
   const input = await parameters(req, url);
-  const ctx = await session(req, env, admin, ['stream','download','play','formats','dash'].includes(name));
+  const ctx = await session(req, env, admin, ['stream','download','play','formats','dash'].includes(name), google);
   const result = await op.run(ctx, input);
   return result instanceof Response ? result : json({ ok: true, data: serialize(result) });
 }

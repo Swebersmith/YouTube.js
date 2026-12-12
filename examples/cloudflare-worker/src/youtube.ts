@@ -22,7 +22,7 @@ Platform.shim.eval = async ({ output }) => {
 };
 
 export interface Context {
-  admin: boolean;
+  privateSession: boolean;
   music: Clients.Music;
   session: Session;
   req: Request;
@@ -77,16 +77,36 @@ const youtubeFetch: typeof fetch = async (input, init) => {
   return new Response(text, { headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
 };
 
-export async function session(req: Request, env: Bindings, admin: boolean, playback = false): Promise<Context> {
+export async function session(req: Request, env: Bindings, admin: boolean, playback = false, google?: string): Promise<Context> {
+  // A short-lived Google grant is separate from a site administrator's cookie.
+  // Authenticate only the Music client's JSON endpoints, never media or player JS.
+  const musicFetch: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (!google || !url.pathname.startsWith('/youtubei/v1/')) return youtubeFetch(input,init);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    headers.set('Authorization', 'Bearer ' + google);
+    try {
+      return await youtubeFetch(input, {...init,headers});
+    } catch (error) {
+      if (error instanceof Failure && error.code === 'YOUTUBE_HTTP') {
+        const status = (error.details as {status:number}).status;
+        if (status===401 || status===403) {
+          throw new Failure(status,'GOOGLE_GRANT_REJECTED','YouTube Music 未接受这次 Google 授权，或账号无权访问。');
+        }
+      }
+      throw error;
+    }
+  };
   const session = await Session.create({
     client_type: ClientType.MUSIC,
     // Keep the same desktop User-Agent for subsequent pages (Swebersmith/YouTube.js @ 0868d70).
     user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
-    fetch: youtubeFetch, lang: env.DEFAULT_LANG, location: env.DEFAULT_REGION,
+    fetch: musicFetch, lang: env.DEFAULT_LANG, location: env.DEFAULT_REGION,
     retrieve_player: false, generate_session_locally: admin || !playback, retrieve_innertube_config: false,
     enable_session_cache: false, cookie: admin ? env.YOUTUBE_COOKIE || undefined : undefined,
     visitor_data: admin ? env.YT_VISITOR_DATA || undefined : undefined,
     po_token: admin ? env.YT_PO_TOKEN || undefined : undefined
   });
-  return { music: new Clients.Music(session), session, req, admin };
+  if (google) session.logged_in = true;
+  return { music: new Clients.Music(session), session, req, privateSession: admin || !!google };
 }

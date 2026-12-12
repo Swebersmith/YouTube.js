@@ -4,3 +4,7 @@ ADMIN_KEY=""
 YOUTUBE_COOKIE=""
 YT_VISITOR_DATA=""
 YT_PO_TOKEN=""
+
+# Web OAuth client. Do not paste real values in this example.
+GOOGLE_CLIENT_ID=""
+GOOGLE_CLIENT_SECRET=""

@@ -117,3 +117,10 @@ h1,h2,.detail p{overflow-wrap:anywhere}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 
 .sample{display:inline-block;margin-right:6px;font-size:10px;font-weight:500;color:var(--accent);border:1px solid;border-radius:4px;padding:0 3px;vertical-align:2px}
+
+header #account{width:auto;white-space:nowrap;height:36px;border-radius:24px;padding:0 15px;gap:7px;flex:none;font-size:13px;background:var(--active);color:var(--accent)}
+#account:hover{background:var(--hover)}#account.signed{box-shadow:inset 0 0 0 1px var(--accent)}#account svg{width:17px;height:17px}
+.auth-panel{display:grid;gap:14px;line-height:1.7}.auth-panel input{font-family:monospace}.auth-message{color:var(--accent);font-size:13px}.grant-tools{border-block:1px solid var(--line);padding:6px 0}
+.google-start{display:block;text-align:center;font-weight:600;background:#fff;color:#242337;padding:10px;border-radius:22px;border:1px solid #8885}
+@media(max-width:680px){header #account{height:33px;padding:0 11px;font-size:12px}#account i{display:none}#query::placeholder{font-size:12px}}
+@media(max-width:390px){header{gap:7px}#theme{display:none}}

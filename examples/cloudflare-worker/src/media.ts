@@ -115,7 +115,7 @@ export async function formats(ctx: Context, input: Selection) {
 
 // Reuse short-lived anonymous metadata across range requests. Do not cache audio or account URLs.
 async function select(ctx: Context, input: Selection, refresh = false) {
-  if (ctx.admin) return resolveTrack(ctx, input);
+  if (ctx.privateSession) return resolveTrack(ctx, input);
   const cache = await caches.open('music-public-tracks');
   const key = new URL('/_audio/v1', ctx.req.url);
   for (const [k, v] of Object.entries(input)) key.searchParams.set(k, String(v));
@@ -234,7 +234,7 @@ export async function stream(ctx: Context, input: Selection, download = false, p
       const response = await fetch(target, {
         method: head ? 'HEAD' : 'GET', redirect: 'manual', headers, signal
       });
-      if (!ctx.admin && !refreshed && (response.status === 403 || response.status === 410)) {
+      if (!ctx.privateSession && !refreshed && (response.status === 403 || response.status === 410)) {
         await response.body?.cancel();
         refreshed = true;
         const fresh = await select(ctx, { id: input.id, itag: format.itag }, true);

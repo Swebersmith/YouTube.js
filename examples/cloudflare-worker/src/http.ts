@@ -1,8 +1,6 @@
-export class Failure extends Error {
-  constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) {
-    super(message);
-  }
-}
+import { googleCredential, isSessionKey } from './auth';
+import { Failure } from './failure';
+export { Failure } from './failure';
 
 export type Access = 'read' | 'account' | 'history';
 
@@ -13,23 +11,26 @@ async function matches(input: string, expected?: string) {
   return crypto.subtle.timingSafeEqual(a, b);
 }
 
-export async function authorize(req: Request, env: Bindings, access: Access) {
+export async function authorize(req: Request, env: Bindings, access: Access, skipSession = false) {
   const key = req.headers.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1] ?? '';
   const admin = await matches(key, env.ADMIN_KEY);
   if (admin && await matches(key, env.API_KEY)) {
     throw new Failure(503, 'KEY_CONFLICT', '请为管理员和只读访问配置不同的密钥。');
   }
-  if (!admin && (env.API_KEY || key) && !await matches(key, env.API_KEY)) {
+  const siteKey = isSessionKey(key) ? req.headers.get('X-API-Key') ?? '' : key;
+  if (!admin && (env.API_KEY || siteKey) && !await matches(siteKey, env.API_KEY)) {
     throw new Failure(401, 'UNAUTHORIZED', '请提供有效的 Bearer 密钥。');
   }
-  if (access !== 'read' && !admin) throw new Failure(403, 'ADMIN_REQUIRED', '该操作需要管理员密钥。');
+  const google = admin || (skipSession && !isSessionKey(key)) ? undefined : await googleCredential(req,env,key);
+  if (access === 'account' && !admin && !google) throw new Failure(403,'ACCOUNT_REQUIRED','请先授权 Google 账号。');
+  if (access === 'history' && !admin) throw new Failure(403, 'ADMIN_REQUIRED', '历史写入需要管理员密钥。');
   if (access === 'history' && env.ENABLE_HISTORY !== 'true') {
     throw new Failure(403, 'HISTORY_DISABLED', '管理员尚未启用音乐播放历史写入。');
   }
-  if (access !== 'read' && !env.YOUTUBE_COOKIE) {
+  if (access !== 'read' && !google && !env.YOUTUBE_COOKIE) {
     throw new Failure(503, 'LOGIN_REQUIRED', '请先在 Worker 机密中配置 YouTube 登录信息。');
   }
-  return admin;
+  return {admin, google};
 }
 
 export async function readBody(body: ReadableStream<Uint8Array> | null, max: number, upstream = false) {
@@ -73,11 +74,11 @@ export function respond(req: Request, env: Bindings, response: Response) {
   const out = new Response(response.body, response);
   if (!out.headers.has('Cache-Control')) out.headers.set('Cache-Control', 'private, no-store');
   out.headers.set('X-Content-Type-Options', 'nosniff');
-  out.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  out.headers.set('Referrer-Policy', 'no-referrer');
   out.headers.set('Vary', 'Origin');
   const origin = req.headers.get('Origin');
   const allowed = env.CORS_ORIGINS.split(',').map(x => x.trim());
-  if (origin && (allowed.includes('*') || allowed.includes(origin))) {
+  if (!new URL(req.url).pathname.startsWith('/api/auth/') && origin && (allowed.includes('*') || allowed.includes(origin))) {
     out.headers.set('Access-Control-Allow-Origin', origin);
     out.headers.set('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
     out.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { operations } from './operations';
+import { authEndpoints } from './auth';
 
 export function catalog() {
   return Array.from(operations, ([name, op]) => {
@@ -64,14 +65,31 @@ export function openapi(privateReads: boolean) {
       paths[path][method.toLowerCase()] = {
         operationId: method.toLowerCase() + '_' + name,
         summary, 'x-access': access, responses,
-        security: access === 'read' && !privateReads ? [] : [{ bearer: [] }],
+        security: access === 'history' || privateReads ? [{bearer:[]}]
+          : [...(access==='read'?[{}]:[]),{bearer:[]},{siteSession:[]},{googleAccess:[]}],
         parameters: [...(method === 'POST' ? [] : parameters), ...(binary ? [range] : [])],
         ...(method === 'POST' ? { requestBody: { required: true, content: { 'application/json': { schema: input } } } } : {})
       };
     }
   }
+  for (const [method,path,summary] of authEndpoints) {
+    const redirect = path.startsWith('/api/auth/google/');
+    const post = method === 'POST';
+    paths[path] = { [method.toLowerCase()]: {
+      summary,
+      ...(post && { security:[{siteSession:[]}], requestBody:{ required:true, content:{ 'application/json':{schema:{type:'object'}} } } }),
+      responses: {
+        [redirect?303:200]: { description:redirect?'跳转至 Google 或本站':'成功' },
+        default: {description:'未授权或站点尚未配置 Google OAuth'}
+      }
+    }};
+  }
   return {
     openapi: '3.1.0', info: { title: 'YouTube Music API', version: '1.0.0' }, paths,
-    components: { schemas, securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } } }
+    components: { schemas, securitySchemes: {
+      bearer: { type: 'http', scheme: 'bearer', description:'本站 API 令牌或部署密钥' },
+      googleAccess: {type:'apiKey',in:'header',name:'X-Google-Access-Token',description:'仅用于可信服务端的 Google 短期 OAuth 访问令牌'},
+      siteSession: {type:'apiKey',in:'cookie',name:'__Host-ytm_session'}
+    } }
   };
 }

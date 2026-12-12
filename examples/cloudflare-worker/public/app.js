@@ -1,3 +1,4 @@
+import { accountPanel } from './account.js';
 import { icon } from './icons.js';
 import { landscape } from './landscape.js';
 import { featured, albums, ambient, piano } from './library.js';
@@ -42,7 +43,7 @@ async function api(method, params={}) {
   const json = await res.json().catch(()=>({}));
   if (!res.ok || !json.ok) {
     const message=json.error?.details?.status==='LOGIN_REQUIRED'
-      ? 'YouTube 要求登录验证，当前匿名会话无法播放，请稍后重试。'
+      ? ($('#account').classList.contains('signed') ? 'YouTube 仍要求进一步验证，当前授权无法播放此曲。' : 'YouTube 要求验证，请在右上角登录或稍后重试。')
       : json.error?.message || '服务暂时不可用，请稍后重试。';
     throw Object.assign(new Error(message),{code:json.error?.code});
   }
@@ -265,7 +266,7 @@ async function start(t, tracks=queue, retry=false) {
     requestPlay();
   } catch(error) {
     if(version!==playRevision)return;
-    if(!retry && error.code!=='NOT_PLAYABLE' && error.code!=='NO_FORMAT') {
+    if(!retry && !['NOT_PLAYABLE','NO_FORMAT','GOOGLE_GRANT_REJECTED','SESSION_EXPIRED'].includes(error.code)) {
       retryTimer=setTimeout(()=>start(current,queue,true),1200);
       return;
     }
@@ -527,6 +528,11 @@ document.addEventListener('keydown',e=>{
 document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon));
 theme(read('light',false));
 volume(read('volume',.75));
+accountPanel({dialog,toast,stop(){
+  ++playRevision;clearTimeout(retryTimer);
+  audio.pause();audio.removeAttribute('src');audio.load();
+  waiting=false;preview=false;updatePlay();now();
+}});
 window.addEventListener('hashchange',route);
 now();
 route();

@@ -10,11 +10,12 @@ export function runtime(outboundService, bindings = {}) {
         ({ type: 'CompiledWasm', path: 'dist/' + f }))
     ],
     compatibilityDate: '2026-12-08',
+    durableObjects: { AUTH_SESSIONS: { className: "MusicSession", useSQLite: true } },
     outboundService,
-    bindings: { DEFAULT_LANG: 'zh-CN', DEFAULT_REGION: 'US', CORS_ORIGINS: '', ENABLE_HISTORY: 'false', ...bindings }
+    bindings: { AUTH_ORIGIN: 'https://worker.example', DEFAULT_LANG: 'zh-CN', DEFAULT_REGION: 'US', CORS_ORIGINS: '', ENABLE_HISTORY: 'false', ...bindings }
   }));
   return {
-    fetch: (path, init) => mf.dispatchFetch('https://worker.example' + path, init),
+    fetch: (path, init) => mf.dispatchFetch('https://worker.example' + path, {redirect:'manual', ...init}),
     ready: () => mf.ready,
     close: () => mf.dispose()
   };

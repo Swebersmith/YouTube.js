@@ -26,9 +26,12 @@ test('registry exposes every public Music method and no general purpose YouTube 
   const paths = (await (await app.fetch('/openapi.json')).json()).paths;
   const health = await (await app.fetch('/health')).json();
   const catalog = (await (await app.fetch('/api/music')).json()).data;
-  assert.equal(health.operations, Object.keys(paths).length);
-  assert.deepEqual(catalog.map(entry => entry.path), Object.keys(paths));
-  for (const path of Object.keys(paths)) assert.ok(path.startsWith('/api/music/'));
+  const auth = (await (await app.fetch('/api/auth')).json()).data;
+  assert.equal(health.operations, catalog.length);
+  assert.equal(health.auth_operations, auth.length);
+  assert.deepEqual([...catalog,...auth].map(entry => entry.path), Object.keys(paths));
+  for (const path of Object.keys(paths)) assert.match(path,/^\/api\/(music|auth)\//);
+  assert.ok(paths['/api/auth/google/login'].get && paths['/api/auth/token'].post);
   for (const [name, desc] of Object.entries(Object.getOwnPropertyDescriptors(Clients.Music.prototype))) {
     if (name !== 'constructor' && typeof desc.value === 'function') assert.ok(paths['/api/music/' + name]?.get, name);
   }

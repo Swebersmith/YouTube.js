@@ -14,6 +14,7 @@ custom_domain = true
 directory = "./public"
 
 [vars]
+AUTH_ORIGIN = "https://ytm.531741.xyz"
 DEFAULT_LANG = "zh-CN"
 DEFAULT_REGION = "US"
 CORS_ORIGINS = ""
@@ -26,5 +27,12 @@ enabled = true
 invocation_logs = false
 
 [observability.traces]
-enabled = true
-head_sampling_rate = 0.01
+enabled = false
+
+[[durable_objects.bindings]]
+name = "AUTH_SESSIONS"
+class_name = "MusicSession"
+
+[[migrations]]
+tag = "music-auth-v1"
+new_sqlite_classes = ["MusicSession"]

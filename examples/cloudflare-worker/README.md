@@ -1,6 +1,6 @@
 # YouTube Music API · Cloudflare Workers
 
-独立的 TypeScript Worker，提供 YouTube Music 搜索、播放、歌词、歌单、歌手、专辑、推荐和个人音乐库等接口。业务路由统一使用 `/api/music/`。无需数据库或 KV。
+独立的 TypeScript Worker，提供 YouTube Music 搜索、播放、歌词、歌单、歌手、专辑、推荐和个人音乐库等接口。业务路由统一使用 `/api/music/`。匿名模式无需外部数据库。开启网页登录后由 Cloudflare Durable Objects 管理短期会话。
 
 对照 [Swebersmith/YouTube.js 的 Music 客户端](https://github.com/Swebersmith/YouTube.js/blob/0868d70cb47d48029cdffa6bc3e2b314c8601676/src/core/clients/Music.ts) 实现全部 13 个公开方法，另外提供 9 个音乐播放、封面与分区接口。依赖锁定到 `youtubei.js@18.3.0`，使用其 Cloudflare 入口。指定提交与发行版编译后的 SDK 代码仅 User-Agent 列表有差异，Worker 使用该提交的桌面端 User-Agent。
 
@@ -64,7 +64,7 @@ curl -fsS "$BASE/api/music/search" -H 'Content-Type: application/json' \
 
 ## 接口表
 
-`GET /api/music` 返回实时参数目录，`GET /openapi.json` 返回 OpenAPI 3.1。下表均省略前缀 `/api/music/`。查询支持 GET 和 POST JSON，空参数的 POST 请发送 `{}`。历史写入只接受 POST。只读账号接口需要管理员身份。
+`GET /api/music` 返回实时参数目录，`GET /openapi.json` 返回 OpenAPI 3.1。下表均省略前缀 `/api/music/`。查询支持 GET 和 POST JSON，空参数的 POST 请发送 `{}`。历史写入只接受 POST。只读账号接口可使用登录授权或管理员身份。
 
 | 接口 | 参数 | 用途 |
 | --- | --- | --- |
@@ -80,8 +80,8 @@ curl -fsS "$BASE/api/music/search" -H 'Content-Type: application/json' \
 | `getArtist` | `id`、可选 `songs=true` | 歌手资料或歌曲列表，通常为 UC 开头的 ID |
 | `getAlbum` | `id` | 专辑，通常为 MPR 开头的 ID |
 | `getPlaylist` | `id`、可选 `view` 或 `continuation` | 歌单，view 可选 tracks、related、suggestions |
-| `getLibrary` | 可选 `filter`、`sort`、`continuation` | 个人音乐库，需管理员 |
-| `getRecap` | 可选 `playlist=true` | 个人回顾或回顾歌单，需管理员 |
+| `getLibrary` | 可选 `filter`、`sort`、`continuation` | 个人音乐库，需账号授权 |
+| `getRecap` | 可选 `playlist=true` | 个人回顾或回顾歌单，需账号授权 |
 | `cover` | `url` | 使用同域代理加载音乐封面，传入编码后的原始封面网址 |
 | `formats` | `id` | 独立音轨及可用的清单 |
 | `play` | `id` 和选轨参数 | 解析播放地址 |
@@ -93,6 +93,51 @@ curl -fsS "$BASE/api/music/search" -H 'Content-Type: application/json' \
 
 选轨支持 `format=any|mp4|webm`、`quality=best|bestefficiency`、`codec`、`language` 或指定 `itag`。默认选择最高码率的匹配独立音轨。浏览器需要 AAC 时可用 `format=mp4`。指定 itag 时按该编号选择。歌单和专辑 ID 请直接使用音乐搜索结果中的值。
 
+## Google OAuth
+
+网页登录使用 Google OAuth 2.0 授权码流程和 PKCE，仅申请 `https://www.googleapis.com/auth/youtube.readonly`。登录后 API 会把当前用户的 Google 授权用于其 YouTube Music 请求。Google 的只读授权并不保证非公开 Music 接口接受该令牌。仍以 YouTube 的实际授权、地区、会员资格、年龄验证和曲目版权为准。
+
+### 站点管理员配置
+
+1. 在 [Google Cloud Console](https://console.cloud.google.com/apis/library/youtube.googleapis.com) 选择自己的项目并启用 YouTube Data API v3。进入 [Google Auth Platform](https://console.cloud.google.com/auth/overview)，填写应用名称和支持邮箱。主页可填写 `https://ytm.531741.xyz/`，隐私说明为 `https://ytm.531741.xyz/privacy`。请核对其内容和域名归属。
+2. 在数据访问范围中选择 `youtube.readonly`，测试模式下将需要登录的 Google 账号加入测试用户。公开发布时按 Google 要求完成必要的应用验证。
+3. 在[客户端](https://console.cloud.google.com/auth/clients)中创建 Web 应用客户端。登记完全一致的已获授权重定向 URI `https://ytm.531741.xyz/api/auth/google/callback`。使用其他域名时同步修改 `wrangler.toml` 中的 `AUTH_ORIGIN` 和自定义域名。
+4. 在 Cloudflare Workers 的 `youtube-music-api` → 设置 → 变量和机密中添加 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`，类型均选 Secret，保存并部署。也可以在这个目录执行以下命令后按提示输入。不要把值提交到 GitHub、网页、聊天或工单。
+
+```sh
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+```
+
+[授权状态](https://ytm.531741.xyz/api/auth/status)中 `data.configured` 为 true 表示两个设置均存在。点右上角登录，在 Google 页面完成授权。网页播放同域音频时自动使用当前会话。每次登录最多一小时，不保存刷新令牌。每个会话使用独立的 SQLite Durable Object 保存密文，到期自动清理。未配置时登录入口显示部署说明，匿名功能继续可用。
+
+### API 授权
+
+登录后点右上角的「已登录」→「生成 API 令牌」。令牌只显示一次，最长有效十分钟，重新生成后旧令牌立即失效。向 `play` 和 `stream` 分别发送相同的本站 Bearer 令牌。示例从环境读取令牌，不要在 URL 中传递。私有部署如额外启用 `API_KEY`，还需传 `X-API-Key`，内置网页适用于公开读取模式。
+
+```sh
+BASE=https://ytm.531741.xyz
+curl -fsSG "$BASE/api/music/play" -H "Authorization: Bearer $YTM_TOKEN" \
+  --data-urlencode "id=$SONG" --data-urlencode "check=true" \
+  | jq '.data | {stream_url, end_accessible, expires}'
+curl -fsS -r 0-1023 -o /dev/null -D - -H "Authorization: Bearer $YTM_TOKEN" \
+  "$BASE/api/music/stream?id=$SONG"
+```
+
+可信后端如果已通过自己的 Google OAuth 客户端取得用户授权，可独立使用 HTTPS 请求头 `X-Google-Access-Token` 发送短期 Google OAuth 访问令牌，无需本站配置网页版客户端。仅在你控制和信任的部署中使用。不支持浏览器直接发送这个头。不要发送 ID Token、刷新令牌、密码或 Cookie。上游可能返回 401、403、422，客户端应按实际结果处理。已授权的签名直链仍可能短时间有效，请勿分享。
+
+[授权目录](https://ytm.531741.xyz/api/auth)中的写操作只接受同源网页 POST JSON，需携带浏览器会话和匹配的 Origin。退出本站会同时删除此登录下的 API 令牌。Google 的应用许可可在 [Google 账号设置](https://myaccount.google.com/connections)中单独撤销。
+
+| 授权接口 | 用途 |
+| --- | --- |
+| GET `/api/auth/status` | 检查配置、会话和过期时间 |
+| GET `/api/auth/google/login` | 进入 Google 官方授权页 |
+| GET `/api/auth/google/callback` | 仅供 Google 回调 |
+| POST `/api/auth/token` | 签发或替换当前会话的只读令牌 |
+| POST `/api/auth/revoke` | 撤销本站 API 令牌，保留网页登录 |
+| POST `/api/auth/logout` | 删除当前会话及其令牌 |
+
+
 ## 账号与安全
 
 使用 Wrangler 交互输入密钥，读取密钥与管理员密钥应不同。只有个人功能需要后两项。
@@ -103,7 +148,7 @@ npx wrangler secret put ADMIN_KEY
 npx wrangler secret put YOUTUBE_COOKIE
 ```
 
-- 设置 `API_KEY` 后，音乐数据请求都需要 Bearer 密钥。根目录、健康检查和文档始终公开。普通读取请求始终使用匿名 YouTube Music 会话。
+- 设置 `API_KEY` 后，音乐数据请求都需要 Bearer 密钥。根目录、健康检查和文档始终公开。没有 Google 授权的普通读取请求使用匿名 YouTube Music 会话。
 - 仅使用 `Authorization: Bearer <ADMIN_KEY>` 的请求会使用 Worker 内保存的个人 YouTube Music Cookie。需要时可用同样方式配置与该会话匹配的 `YT_VISITOR_DATA` 和 `YT_PO_TOKEN`。仅使用自己的有效会话。管理员返回的临时地址也可能含有会话相关信息，请勿分享。
 - 写入音乐播放历史还需把 `wrangler.toml` 中的 `ENABLE_HISTORY` 改为 `"true"` 并重新部署。播放接口本身不会调用这两个写入接口。
 - `CORS_ORIGINS` 默认留空，按需填写以逗号分隔的完整来源，例如 `https://app.example.com`。CORS 只影响浏览器。可通过 Cloudflare 的访问控制和速率限制保护公网服务。
