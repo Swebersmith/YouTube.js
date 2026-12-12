@@ -60,6 +60,7 @@ export function upstream(calls) {
     const body = req.headers.get('content-type') === 'application/json' ? await req.json() : null;
     calls.push({ url: target, body, headers: req.headers, method: req.method });
     if (target.hostname.endsWith('.googlevideo.com')) {
+      if (target.pathname === '/moved') return Response.redirect('https://edge.googlevideo.com/videoplayback');
       if (target.pathname === '/bad') return Response.redirect('https://example.net/file');
       if (target.searchParams.has('range')) {
         const [start, end] = target.searchParams.get('range').split('-').map(Number);
@@ -125,6 +126,7 @@ export function upstream(calls) {
       }
       if (body.videoId === 'noaccess123') return Response.json({ playabilityStatus: { status: 'LOGIN_REQUIRED' } });
       if (body.videoId === 'badmedia123') f.url = 'https://example.net/secret';
+      if (body.videoId === 'movedabc123') f.url = 'https://test.googlevideo.com/moved';
       if (body.videoId === 'redirect123') f.url = 'https://test.googlevideo.com/bad';
       if (body.videoId === 'decipher123') {
         delete f.url;

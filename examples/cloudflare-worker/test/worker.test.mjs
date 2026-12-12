@@ -131,6 +131,9 @@ test('browser range playback joins bounded audio blocks and supports seeking to 
 test('checking the tail distinguishes complete audio from previews without changing direct links', async () => {
   const full = await data('play?id=' + id + '&check=true');
   assert.equal(full.end_accessible, true);
+  assert.equal((await data('play?id=movedabc123&check=true')).end_accessible,true);
+  assert.equal((await data('play?id=redirect123&check=true')).end_accessible,null);
+  assert.ok(!calls.some(c => c.url.hostname === 'example.net'));
   const partial = await data('play?id=limited1234&check=true');
   assert.equal(partial.end_accessible, false);
   assert.match(partial.url, /^https:\/\/test.googlevideo.com\//);

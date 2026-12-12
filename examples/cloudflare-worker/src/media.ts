@@ -143,12 +143,20 @@ async function select(ctx: Context, input: Selection, refresh = false) {
 async function checkEnd(ctx: Context, result: Awaited<ReturnType<typeof resolveTrack>>) {
   const size = result.format.content_length;
   if (!size) return null;
-  const target = mediaURL(result.url);
+  let target = mediaURL(result.url);
   const count = Math.min(size,1024);
-  target.searchParams.set('range', (size-count) + '-' + (size-1));
-  const res = await fetch(target, { headers: Constants.STREAM_HEADERS, redirect: 'manual',
-    signal: AbortSignal.any([AbortSignal.timeout(8000), ctx.req.signal]) });
-  const type = res.headers.get('content-type') ?? '';
+  const signal = AbortSignal.any([AbortSignal.timeout(8000), ctx.req.signal]);
+  const headers = new Headers(Constants.STREAM_HEADERS);
+  let res: Response | undefined;
+  for (let hop = 0; hop < 4; hop++) {
+    target.searchParams.set('range', (size-count) + '-' + (size-1));
+    res = await fetch(target, { method: 'GET', headers, redirect: 'manual', signal });
+    if (res.status < 300 || res.status >= 400 || !res.headers.has('location')) break;
+    await res.body?.cancel();
+    target = mediaURL(new URL(res.headers.get('location')!, target).href);
+  }
+  if (!res) return null;
+  const type = res.headers.get('content-type') || result.format.mime_type;
   if (!res.ok || !res.body || !/^(audio\/|application\/octet-stream)/i.test(type)) {
     await res.body?.cancel();
     return false;
