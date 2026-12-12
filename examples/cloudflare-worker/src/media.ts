@@ -138,6 +138,25 @@ async function select(ctx: Context, input: Selection, refresh = false) {
   return result;
 }
 
+// Some media hosts implement HTTP byte ranges instead of the SDK's query syntax.
+// Only accept an exact 206 range from the same signed URL, never a whole file
+// presented as a suffix. Keep redirects inside the caller's host validation.
+async function fetchPart(target: URL, init: RequestInit, start:number, end:number, size:number) {
+  const part = new URL(target);
+  part.searchParams.set('range', start + '-' + end);
+  const response = await fetch(part, init);
+  if (![400,403,416].includes(response.status)) return response;
+  const headers = new Headers(init.headers);
+  headers.set('Range', 'bytes=' + start + '-' + end);
+  const status = response.status;
+  await response.body?.cancel();
+  const standard = await fetch(target, {...init,headers});
+  if ((standard.status === 206 && standard.headers.get('content-range') === `bytes ${start}-${end}/${size}`) ||
+     (standard.status >= 300 && standard.status < 400 && standard.headers.has('location'))) return standard;
+  await standard.body?.cancel();
+  return new Response(null,{status});
+}
+
 // Probe only a small suffix of the chosen public audio track, without sending
 // cookies, authorization headers or URL data to a third party.
 async function checkEnd(ctx: Context, result: Awaited<ReturnType<typeof resolveTrack>>) {
@@ -149,8 +168,7 @@ async function checkEnd(ctx: Context, result: Awaited<ReturnType<typeof resolveT
   const headers = new Headers(Constants.STREAM_HEADERS);
   let res: Response | undefined;
   for (let hop = 0; hop < 4; hop++) {
-    target.searchParams.set('range', (size-count) + '-' + (size-1));
-    res = await fetch(target, { method: 'GET', headers, redirect: 'manual', signal });
+    res = await fetchPart(target, { method: 'GET', headers, redirect: 'manual', signal }, size-count, size-1, size);
     if (res.status < 300 || res.status >= 400 || !res.headers.has('location')) break;
     await res.body?.cancel();
     target = mediaURL(new URL(res.headers.get('location')!, target).href);
@@ -235,10 +253,10 @@ export async function stream(ctx: Context, input: Selection, download = false, p
     const headers = new Headers(Constants.STREAM_HEADERS);
     if (start === undefined && range) headers.set('Range', range);
     for (let hop = 0; hop < 4; hop++) {
-      if (start !== undefined) target.searchParams.set('range', start + '-' + end);
-      const response = await fetch(target, {
-        method: head ? 'HEAD' : 'GET', redirect: 'manual', headers, signal
-      });
+      const init: RequestInit = { method: head ? 'HEAD' : 'GET', redirect: 'manual', headers, signal };
+      const response = start !== undefined && end !== undefined
+        ? await fetchPart(target, init, start, end, sourceLength)
+        : await fetch(target, init);
       if (!ctx.privateSession && !refreshed && (response.status === 403 || response.status === 410)) {
         await response.body?.cancel();
         refreshed = true;

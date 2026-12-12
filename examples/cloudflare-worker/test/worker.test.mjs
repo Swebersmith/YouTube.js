@@ -204,3 +204,43 @@ test('deployment smoke script checks the entire search-to-audio path against wor
   });
   assert.match(stdout, /分段音频检查通过/);
 });
+
+test('standard CDN Range requires exact Content-Range and works for both tail and seek',async()=>{
+  const normal=upstream([]);
+  const player=runtime(async request=>{
+    const url=new URL(request.url);
+    if(!url.hostname.endsWith('.googlevideo.com')) return normal(request);
+    if(url.searchParams.has('range'))return new Response(null,{status:400});
+    const [,a,b]=request.headers.get('range').match(/^bytes=(\d+)-(\d+)$/);
+    return new Response('012345678'.slice(+a,+b+1),{status:206,headers:{
+      'content-type':'audio/mp4','content-range':'bytes '+a+'-'+b+'/9'
+    }});
+  });
+  try {
+    const song=await data('play?id='+id+'&check=true',{},player);
+    assert.equal(song.end_accessible,true);
+    assert.equal(await (await player.fetch(song.stream_url,{headers:{Range:'bytes=6-'}})).text(),'678');
+  } finally { await player.close(); }
+});
+
+test('timed lyrics select a matching version, parse offsets and fallback to Music',async()=>{
+  const normal=upstream([]);
+  const matches=[];
+  const site=runtime(async request=>{
+    const url=new URL(request.url);
+    if(url.hostname!=='lrclib.net') return normal(request);
+    matches.push({url,headers:request.headers});
+    const track={trackName:'Music',artistName:'Quartet',syncedLyrics:'[00:02]wrong\n[00:13]song',duration:160};
+    return Response.json([track,{...track,duration:201,syncedLyrics:'[offset:+100]\n[00:11.12][00:32.043]A\n[00:15.5]B'}]);
+  });
+  try {
+    const path='getLyrics?id='+id+'&title=Music&artist=Quartet&duration=';
+    const good=await data(path+'200',{headers:{cookie:'private=secret'}},site);
+    assert.deepEqual(good.lines,[{time:11.02,text:'A'},{time:15.4,text:'B'},{time:31.943,text:'A'}]);
+    assert.equal(good.source,'LRCLIB');
+    assert.equal(matches[0].headers.get('cookie'),null);
+    assert.equal(matches[0].headers.get('authorization'),null);
+    assert.deepEqual([...matches[0].url.searchParams.keys()],['track_name','artist_name']);
+    assert.equal((await data(path+'300',{},site)).lyrics,'fixture line');
+  } finally { await site.close(); }
+});

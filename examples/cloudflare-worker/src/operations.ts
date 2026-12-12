@@ -1,3 +1,4 @@
+import { timedLyrics } from './lyrics';
 import { z } from 'zod';
 import { Failure, type Access } from './http';
 import { type Context, YTNodes as N } from './youtube';
@@ -54,7 +55,15 @@ route('getInfo', '歌曲详情、可用分区和播放状态', obj({ id: trackId
   music.getInfo(p.playlist_id ? new N.NavigationEndpoint({ watchEndpoint: { videoId: p.id, playlistId: p.playlist_id } }) : p.id));
 route('getTab', '按名称或页面类型获取歌曲分区', obj({ id: trackId, tab: q }), async ({ music }, p) =>
   (await music.getInfo(p.id)).getTab(p.tab));
-route('getLyrics', '歌词与来源', byTrack, async ({ music }, p) => {
+const lyricName = z.string().trim().min(1).max(240).optional();
+route('getLyrics', '传入歌名和歌手优先获取逐句歌词，time 单位为秒', byTrack.extend({
+  title:lyricName, artist:lyricName, album:lyricName,
+  duration:z.coerce.number().positive().max(86400).optional()
+}), async ({ music, req }, p) => {
+  if (p.title && p.artist) {
+    const timed = await timedLyrics({...p,title:p.title,artist:p.artist},req.signal).catch(()=>undefined);
+    if (timed) return timed;
+  }
   const result = await music.getLyrics(p.id).catch(error => {
     if (error instanceof Error && (error.message.includes('target tab') || ('info' in error && error.info === p.id))) return;
     throw error;
