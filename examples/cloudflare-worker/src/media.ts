@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { Constants, FormatUtils, type Context, loadPlayer, type Misc, type YTMusic } from './youtube';
+import { Constants, FormatUtils, type Context, loadPlayer, type Misc, Utils, YTMusic } from './youtube';
 import { Failure } from './http';
 
 export const trackId = z.string().regex(/^[\w-]{11}$/);
-export const selection = z.strictObject({
-  id: trackId,
+export const audioTrack = z.strictObject({id: trackId, client: z.enum(['web','android']).optional()});
+export const selection = audioTrack.extend({
   itag: z.coerce.number().int().positive().optional(),
   quality: z.enum(['best', 'bestefficiency']).optional(),
   format: z.enum(['mp4', 'webm', 'any']).optional(),
@@ -33,9 +33,21 @@ async function getMedia(ctx: Context, input: Selection, playback = false) {
   if (playback) {
     try { await loadPlayer(ctx); } catch (error) { playerError = error; }
   }
-  let info = await ctx.music.getInfo(input.id);
+  if (input.client === 'android' && ctx.admin) {
+    throw new Failure(400, 'CLIENT_CONFLICT', '账号模式使用网页音乐客户端。');
+  }
+  // Music.getInfo hardcodes WEB_REMIX. Use the SDK's Music Android
+  // client for anonymous audio requests when explicitly selected.
+  async function fetchInfo() {
+    if (input.client !== 'android') return ctx.music.getInfo(input.id);
+    const response = await ctx.session.actions.execute('/player', {
+      client: 'YTMUSIC_ANDROID', videoId: input.id, isAudioOnly: true
+    });
+    return new YTMusic.TrackInfo([response], ctx.session.actions, Utils.generateRandomString(16));
+  }
+  let info = await fetchInfo();
   if (info.playability_status?.status === 'UNPLAYABLE' && /reload|重新加载/i.test(info.playability_status.reason)) {
-    info = await ctx.music.getInfo(input.id);
+    info = await fetchInfo();
   }
   const data = checkStatus(info);
   const tracks = data.adaptive_formats.filter(isAudio);
@@ -62,7 +74,8 @@ async function resolveTrack(ctx: Context, input: Selection) {
   const { info, data, tracks, playerError } = await getMedia(ctx, input, true);
   let selected: Misc.Format;
   try {
-    selected = FormatUtils.chooseFormat({ format: 'any', ...input, type: 'audio' },
+    const { client, ...options } = input;
+    selected = FormatUtils.chooseFormat({ format: 'any', ...options, type: 'audio' },
       { ...data, formats: [], adaptive_formats: tracks.filter(f => hasAddress(f) && !f.drm_families?.length) });
   } catch {
     throw new Failure(422, 'NO_FORMAT', '没有匹配的独立音轨，请通过 formats 查看可用格式。', {
@@ -81,6 +94,7 @@ async function resolveTrack(ctx: Context, input: Selection) {
   url.searchParams.set('cpn', info.cpn);
   if (ctx.session.po_token && !url.searchParams.has('pot')) url.searchParams.set('pot', ctx.session.po_token);
   const query = new URLSearchParams({ id: input.id, itag: String(selected.itag) });
+  if (input.client) query.set('client', input.client);
   return {
     id: input.id, music_url: 'https://music.youtube.com/watch?v=' + input.id, title: info.basic_info.title, expires: data.expires,
     format: selected, url: url.href, stream_url: '/api/music/stream?' + query,
@@ -106,7 +120,7 @@ async function select(ctx: Context, input: Selection, refresh = false) {
   if (ctx.admin) return resolveTrack(ctx, input);
   const cache = await caches.open('music-public-tracks');
   const key = new URL('/_audio/v1', ctx.req.url);
-  for (const [k, v] of Object.entries(input)) key.searchParams.set(k, String(v));
+  for (const [k, v] of Object.entries(input)) if (v !== undefined) key.searchParams.set(k, String(v));
   key.searchParams.sort();
   if (!refresh) {
     const hit = await cache.match(key.href).catch(() => undefined);
@@ -119,6 +133,7 @@ async function select(ctx: Context, input: Selection, refresh = false) {
     await cache.put(key.href, response).catch(() => {});
     const exact = new URL('/_audio/v1', ctx.req.url);
     exact.search = new URL(result.stream_url, ctx.req.url).search;
+    exact.searchParams.sort();
     if (key.href !== exact.href) {
       await cache.put(exact.href, Response.json(result, { headers: { 'Cache-Control': 'public, max-age=' + ttl } })).catch(() => {});
     }
@@ -184,7 +199,7 @@ export async function stream(ctx: Context, input: Selection, download = false) {
       if (!ctx.admin && !refreshed && (response.status === 403 || response.status === 410)) {
         await response.body?.cancel();
         refreshed = true;
-        const fresh = await select(ctx, { id: input.id, itag: format.itag }, true);
+        const fresh = await select(ctx, { id: input.id, itag: format.itag, client: input.client }, true);
         if (knownSize && Number(fresh.format.content_length) !== length) {
           throw new Failure(502, 'MEDIA_CHANGED', '音轨已更新，请重新播放。');
         }

@@ -30,16 +30,20 @@ async function run() {
   console.log('搜索成功，歌曲 ID 为 ' + track.id);
   const playback = await (await request('/api/music/play?id=' + track.id)).json();
   assert.match(playback.data.format.mime_type, /^audio\//);
+  assert.ok(new URL(playback.data.url).hostname.endsWith('.googlevideo.com'));
   console.log('已解析 ' + playback.data.format.mime_type + ' 音轨。');
-  const audio = await request(playback.data.stream_url, { Range: 'bytes=0-1023' });
-  const reader = audio.body.getReader();
-  try {
-    const { value } = await reader.read();
-    assert.ok(value?.byteLength, '音频响应为空。');
+  for (const range of ['bytes=0-1023','bytes=-1024']) {
+    const audio = await request(playback.data.stream_url, { Range: range });
     assert.equal(audio.status, 206, '上游未支持 Range。');
-    assert.match(audio.headers.get('content-range') || '', /^bytes 0-\d+\//);
-    console.log('分段音频检查通过。');
-  } finally { await reader.cancel(); }
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(audio.headers.get('content-range') || '');
+    assert.ok(match, '分段信息不完整。');
+    const [,start,end,total] = match.map(Number);
+    assert.ok(total > 0 && start <= end && end < total);
+    assert.equal(range.startsWith('bytes=0') ? start : end, range.startsWith('bytes=0') ? 0 : total-1);
+    assert.ok(end-start+1 <= 1024);
+    assert.equal((await audio.arrayBuffer()).byteLength, end-start+1);
+  }
+  console.log('首尾分段音频检查通过。');
 }
 
 run().catch(error => {

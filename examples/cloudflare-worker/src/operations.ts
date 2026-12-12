@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Failure, type Access } from './http';
 import { type Context, YTNodes as N } from './youtube';
-import { dash, formats, play, selection, stream, trackId } from './media';
+import { audioTrack, dash, formats, play, selection, stream, trackId } from './media';
 import { cover, coverInput } from './cover';
 import { items, more } from './results';
 
@@ -112,7 +112,7 @@ route('getRecap', '个人音乐回顾与回顾歌单', obj({ playlist: bool.opti
 }, 'account');
 
 route('cover', '同域加载音乐封面', coverInput, (_, p) => cover(p));
-route('formats', '列出可用的独立音轨', byTrack, formats);
+route('formats', '列出可用的独立音轨', audioTrack, formats);
 route('play', '按音质、格式或 itag 解析播放地址', selection, play);
 route('stream', '流式播放音频，支持单段 Range', selection, (ctx, p) => stream(ctx, p));
 route('download', '以附件形式返回选定的音轨', selection, (ctx, p) => stream(ctx, p, true));

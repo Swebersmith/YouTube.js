@@ -33,7 +33,7 @@ npm run deploy
 npm run smoke -- https://your-worker.example.com "piano"
 ```
 
-若启用了读取密钥，先在当前终端配置环境变量 `API_KEY`。脚本查找一首歌，解析音频，再读取第一个字节范围。只执行读取。健康检查 `GET /health` 仅检查 Worker 本身。
+若启用了读取密钥，先在当前终端配置环境变量 `API_KEY`。脚本查找一首歌，解析音频，再读取首尾两个字节范围。只执行读取。健康检查 `GET /health` 仅检查 Worker 本身。
 
 ## 从搜索到播放
 
@@ -90,7 +90,7 @@ curl -fsS "$BASE/api/music/search" -H 'Content-Type: application/json' \
 | `addToWatchHistory` | `id` | 将曲目加入播放历史，需显式启用 |
 | `updateWatchTime` | `id`、`seconds` 数值 | 更新播放进度，需显式启用 |
 
-选轨支持 `format=any|mp4|webm`、`quality=best|bestefficiency`、`codec`、`language` 或指定 `itag`。默认选择最高码率的匹配独立音轨。浏览器需要 AAC 时可用 `format=mp4`。指定 itag 时按该编号选择。歌单和专辑 ID 请直接使用音乐搜索结果中的值。
+匿名播放和 formats 可选择音乐客户端 `client=web|android`，默认网页端。选轨支持 `format=any|mp4|webm`、`quality=best|bestefficiency`、`codec`、`language` 或指定 `itag`。默认选择最高码率的匹配独立音轨。浏览器需要 AAC 时可用 `format=mp4`。指定 itag 时按该编号选择。歌单和专辑 ID 请直接使用音乐搜索结果中的值。
 
 ## 账号与安全
 

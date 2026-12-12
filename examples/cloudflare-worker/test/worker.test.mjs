@@ -88,6 +88,12 @@ test('audio selection, DASH, restricted tracks and rejection of muxed video', as
   assert.equal(sabr.status, 422);
   assert.equal((await sabr.json()).error.details.sabr, true);
 });
+test('optional Music Android selection remains on the music client across playback requests', async () => {
+  const result = await data('play?id=' + id + '&client=android');
+  assert.equal(calls.findLast(c => c.body?.videoId).body.context.client.clientName, 'ANDROID_MUSIC');
+  assert.equal(result.stream_url, '/api/music/stream?id=' + id + '&itag=140&client=android');
+  assert.equal((await secured.fetch('/api/music/play?id=' + id + '&client=android', { headers: admin })).status, 400);
+});
 test('QuickJS deciphers a signed URL inside workerd using an extracted script', async () => {
   const r = await app.fetch('/api/music/play?id=decipher123');
   const result = await r.json();
