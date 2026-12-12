@@ -10,6 +10,9 @@ preview_urls = false
 pattern = "ytm.531741.xyz"
 custom_domain = true
 
+[assets]
+directory = "./public"
+
 [vars]
 DEFAULT_LANG = "zh-CN"
 DEFAULT_REGION = "US"

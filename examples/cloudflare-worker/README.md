@@ -4,9 +4,18 @@
 
 对照 [Swebersmith/YouTube.js 的 Music 客户端](https://github.com/Swebersmith/YouTube.js/blob/0868d70cb47d48029cdffa6bc3e2b314c8601676/src/core/clients/Music.ts) 实现全部 13 个公开方法，另外提供 9 个音乐播放、封面与分区接口。依赖锁定到 `youtubei.js@18.3.0`，使用其 Cloudflare 入口。指定提交与发行版编译后的 SDK 代码仅 User-Agent 列表有差异，Worker 使用该提交的桌面端 User-Agent。
 
-## 部署
+## 线上服务与自动部署
 
-使用 Node.js 22.19 或更新版本，建议 Node.js 24。解压后进入含有 `wrangler.toml` 的目录。如果使用完整仓库，进入 `examples/cloudflare-worker`。在该目录执行以下命令。
+打开 [声屿](https://ytm.531741.xyz/) 搜索、听歌、浏览歌手和专辑。网页使用同域的音频和封面接口，支持播放队列、切歌、进度拖动、歌词与格式选择。收藏、自建歌单、最近播放和偏好只存在当前浏览器本地。首页精选在 `public/library.js` 中维护，搜索和探索实时请求 YouTube Music。
+
+- [接口目录](https://ytm.531741.xyz/api/music) 和 [OpenAPI](https://ytm.531741.xyz/openapi.json) 保留在同一域名。`play` 返回的 `data.url` 是 Google 临时直链，网页只请求同域 `stream`。
+- Cloudflare Workers Builds 已连接 `Swebersmith/YouTube.js`，生产分支为 `main`。提交此目录内的修改后，Cloudflare 安装依赖、执行 `npm run check && npm test`，成功后执行 `npm run deploy`。构建记录可在 Cloudflare 的 `youtube-music-api` 服务查看。
+- 线上公开读取不使用个人账号。启用 `API_KEY` 会让内置网页的匿名请求失败。不要把密钥写入公开静态资源。
+- 播放取决于用户到站点的连通性、出口地区、曲目授权和上游验证。请在目标运营商网络实际试播。仅有搜索结果或直链并不能证明播放成功。
+
+## 部署到其他账户
+
+使用 Node.js 22.19 或更新版本，建议 Node.js 24。解压后进入含有 `wrangler.toml` 的目录。如果使用完整仓库，进入 `examples/cloudflare-worker`。将 `wrangler.toml` 的自定义域名替换为自己账号下的域名，或移除 `[[routes]]` 并启用 `workers_dev`。在该目录执行以下命令。
 
 ```sh
 npm ci
@@ -14,7 +23,7 @@ npx wrangler login
 npm run deploy
 ```
 
-默认 Worker 名称为 `youtube-music-api`。如果账号中已有同名服务，先修改 `wrangler.toml` 的 `name`。使用 Cloudflare Workers Builds 时将根目录设为上述目录，构建命令填 `npm ci && npm run check`，部署命令填 `npm run deploy`。
+默认 Worker 名称为 `youtube-music-api`。如果账号中已有同名服务，先修改 `wrangler.toml` 的 `name`。使用 Cloudflare Workers Builds 时将根目录设为上述目录，构建命令填 `npm run check && npm test`，部署命令填 `npm run deploy`。
 
 默认允许匿名读取公开音乐数据，账号功能与历史写入均关闭。仅自用时建议在首次部署前配置读取密钥，或在部署后立即使用下文的 `secret put`。如需首次部署即带密钥，可准备未提交的 `.env` 文件写入 `API_KEY`，并用 `npm run deploy -- --secrets-file .env` 代替默认部署命令。请勿把管理员密钥放进播放器、前端源码或 URL。
 
