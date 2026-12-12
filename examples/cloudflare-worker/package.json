@@ -1,18 +1,31 @@
 {
-  "name": "cf-worker",
-  "version": "0.0.0",
+  "name": "youtube-music-api",
+  "version": "1.0.0",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
-    "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "start": "wrangler dev"
+    "start": "npm run dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types --env-interface Bindings --strict-vars=false",
+    "check": "npm run types && tsc --noEmit",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "openapi": "npm run build && node scripts/openapi.mjs"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20240208.0",
-    "typescript": "^5.0.4",
-    "wrangler": "^3.0.0"
+    "miniflare": "5.20261208.1",
+    "typescript": "6.0.3",
+    "wrangler": "4.173.1"
   },
   "dependencies": {
-    "youtubei.js": "latest"
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0",
+    "youtubei.js": "18.3.0",
+    "zod": "^4.3.0"
   }
 }

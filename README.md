@@ -22,6 +22,10 @@
 
 </div>
 
+## YouTube Music on Cloudflare Workers
+
+[部署独立的 YouTube Music API](examples/cloudflare-worker/README.md) · Music search, audio playback, lyrics, recommendations, playlists, and personal library.
+
 ## Installation
 
 Before installing, make sure your environment meets the [prerequisites](https://ytjs.dev/guide/getting-started.html#prerequisites).

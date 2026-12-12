@@ -1,0 +1,6 @@
+# Optional. Set two different random keys. Never commit .dev.vars.
+API_KEY=""
+ADMIN_KEY=""
+YOUTUBE_COOKIE=""
+YT_VISITOR_DATA=""
+YT_PO_TOKEN=""

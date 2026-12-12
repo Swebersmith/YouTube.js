@@ -1,19 +1,57 @@
-import { Innertube } from "youtubei.js/cf-worker";
+import { z } from 'zod';
+import { authorize, Failure, parameters, respond } from './http';
+import { operations } from './operations';
+import { json, serialize } from './results';
+import { session } from './youtube';
+import { catalog, openapi } from './docs';
 
-export interface Env {}
+async function handle(req: Request, env: Bindings) {
+  const url = new URL(req.url);
+  const path = url.pathname;
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
+  if (req.method === 'GET') {
+    if (path === '/') return json({ name: 'YouTube Music API', endpoints: '/api/music', openapi: '/openapi.json', health: '/health' });
+    if (path === '/health') return json({ ok: true, version: '1.0.0', operations: operations.size });
+    if (path === '/api/music') return json({ ok: true, data: catalog() });
+    if (path === '/openapi.json') return json(openapi(!!env.API_KEY));
+  }
+  const name = path.startsWith('/api/music/') ? path.slice('/api/music/'.length) : '';
+  const op = operations.get(name);
+  if (!op) throw new Failure(404, 'NOT_FOUND', '接口不存在，请查阅 /api/music。');
+  if (!op.methods.includes(req.method)) {
+    throw new Failure(405, 'METHOD_NOT_ALLOWED', '该接口支持 ' + op.methods.join('、') + '。');
+  }
+  const admin = await authorize(req, env, op.access);
+  const input = await parameters(req, url);
+  const ctx = await session(req, env, admin);
+  const result = await op.run(ctx, input);
+  return result instanceof Response ? result : json({ ok: true, data: serialize(result) });
+}
+
+function failure(e: unknown) {
+  if (e instanceof Failure) return e;
+  if (e instanceof z.ZodError) return new Failure(400, 'INVALID_PARAMETERS', '请检查请求参数。', e.issues.map(i => ({
+    path: i.path, code: i.code, message: i.message
+  })));
+  if (e instanceof Error) {
+    if (e.name === 'TimeoutError') return new Failure(504, 'TIMEOUT', '上游请求超时。');
+    if (e.message.includes('must be signed in')) return new Failure(403, 'LOGIN_REQUIRED', '该操作需要登录。');
+    if (e.message.includes('video is unavailable')) return new Failure(404, 'VIDEO_UNAVAILABLE', '曲目不可用。');
+    if (/filter|sort option/i.test(e.message)) return new Failure(400, 'INVALID_FILTER', '所选筛选或排序条件不可用。');
+  }
+  return new Failure(502, 'UPSTREAM_FAILED', '请求 YouTube 或解析响应失败。');
+}
 
 export default {
-  async fetch(
-    request: Request,
-    env: Env,
-    ctx: ExecutionContext
-  ): Promise<Response> {
-    // cannot initialize Innertube in global scope as it makes fetch requests
-    const yt = await Innertube.create();
-
-    const video = await yt.getInfo("jNQXAC9IVRw");
-    console.log("Video title is", video.basic_info.title);
-
-    return new Response("Hello World!");
-  },
-};
+  async fetch(req, env) {
+    try {
+      return respond(req, env, await handle(req, env));
+    } catch (e) {
+      const { code, status, message, details } = failure(e);
+      if (status >= 500) console.error({ code, status, errorType: e instanceof Error ? e.name : 'unknown' });
+      const response = json({ ok: false, error: { code, message, details } }, status);
+      if (status === 401) response.headers.set('WWW-Authenticate', 'Bearer');
+      return respond(req, env, response);
+    }
+  }
+} satisfies ExportedHandler<Bindings>;
