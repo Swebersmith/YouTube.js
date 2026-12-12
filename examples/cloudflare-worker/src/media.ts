@@ -30,7 +30,7 @@ async function getMedia(ctx: Context, input: Selection, playback = false) {
   // WEB_REMIX may need the player's signature timestamp in the initial request.
   // Direct, unsigned audio remains usable if the script is unavailable.
   let playerError: unknown;
-  if (playback) {
+  if (playback && input.client !== 'android') {
     try { await loadPlayer(ctx); } catch (error) { playerError = error; }
   }
   if (input.client === 'android' && ctx.admin) {
@@ -85,6 +85,7 @@ async function resolveTrack(ctx: Context, input: Selection) {
     });
   }
   if (playerError && needsPlayer(selected)) throw playerError;
+  if (!ctx.session.player && needsPlayer(selected)) await loadPlayer(ctx);
   const raw = await selected.decipher(ctx.session.player);
   if (!raw) throw new Failure(502, 'NO_URL', '该轨道没有独立的媒体地址。');
   const url = mediaURL(raw);

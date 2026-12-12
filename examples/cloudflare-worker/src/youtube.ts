@@ -1,13 +1,16 @@
 import variant from '@jitl/quickjs-wasmfile-release-sync';
 import wasmModule from '../node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm';
 import { newQuickJSWASMModuleFromVariant, newVariant } from 'quickjs-emscripten-core';
-import { Clients, ClientType, Session, Log, Platform, Player, type Types } from 'youtubei.js/cf-worker';
+import { Clients, ClientType, Constants, Session, Log, Platform, Player, type Types } from 'youtubei.js/cf-worker';
 import { Failure, readBody } from './http';
 
 export * from 'youtubei.js/cf-worker';
 
 // Never evaluate upstream JavaScript in the Worker global or expose host functions.
 Log.setLevel(Log.Level.NONE);
+// youtubei.js 18.3.0 still advertises Music 5.34.51, retired by the player API.
+// Version published by Google Play for com.google.android.apps.youtube.music.
+Object.assign(Constants.CLIENTS.YTMUSIC_ANDROID, { VERSION: '9.38.51' });
 Platform.shim.eval = async ({ output }) => {
   const vm = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmModule }));
   // Workers' wall clock can be fixed during CPU work. Bound instruction polls, too.
