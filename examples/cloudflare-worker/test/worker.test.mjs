@@ -114,6 +114,29 @@ test('media relays a single range, HEAD, 416 and attachment without cookies', as
   assert.match(attachment.headers.get('content-disposition'), /attachment/);
   assert.equal(await attachment.text(), '012345678');
 });
+test('browser range playback joins bounded audio blocks and supports seeking to the end', async () => {
+  const path = '/api/music/stream?id=longsong123';
+  const response = await app.fetch(path, { headers: { Range: 'bytes=0-' } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('content-range'), 'bytes 0-1048588/1048589');
+  const audio = new Uint8Array(await response.arrayBuffer());
+  assert.equal(audio.length, 1048589);
+  assert.equal(audio[1048575], 1);
+  assert.equal(audio[1048576], 2);
+  assert.equal(calls.at(-1).url.searchParams.get('range'), '1048576-1048588');
+  const seek = await app.fetch(path, { headers: { Range: 'bytes=-13' } });
+  assert.equal(seek.headers.get('content-range'), 'bytes 1048576-1048588/1048589');
+  assert.equal((await seek.arrayBuffer()).byteLength, 13);
+});
+test('cover proxy accepts only music image hosts', async () => {
+  const covers = runtime(async req => new Response('img', { headers: { 'Content-Type': 'image/jpeg' } }));
+  try {
+    const url = '/api/music/cover?url=';
+    assert.equal((await covers.fetch(url+'https://example.com/image')).status, 400);
+    assert.equal((await covers.fetch(url+'https://yt3.googleusercontent.com.evil.example/image')).status, 400);
+    assert.equal(await (await covers.fetch(url+'https://yt3.googleusercontent.com/image')).text(), 'img');
+  } finally { await covers.close(); }
+});
 test('media refuses foreign destinations and redirects', async () => {
   for (const id of ['badmedia123','redirect123']) {
     const res = await app.fetch('/api/music/stream?id=' + id);

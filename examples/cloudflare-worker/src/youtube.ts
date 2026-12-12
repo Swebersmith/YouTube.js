@@ -77,13 +77,13 @@ const youtubeFetch: typeof fetch = async (input, init) => {
   return new Response(text, { headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
 };
 
-export async function session(req: Request, env: Bindings, admin: boolean): Promise<Context> {
+export async function session(req: Request, env: Bindings, admin: boolean, playback = false): Promise<Context> {
   const session = await Session.create({
     client_type: ClientType.MUSIC,
     // Keep the same desktop User-Agent for subsequent pages (Swebersmith/YouTube.js @ 0868d70).
     user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
     fetch: youtubeFetch, lang: env.DEFAULT_LANG, location: env.DEFAULT_REGION,
-    retrieve_player: false, generate_session_locally: true, retrieve_innertube_config: false,
+    retrieve_player: false, generate_session_locally: admin || !playback, retrieve_innertube_config: false,
     enable_session_cache: false, cookie: admin ? env.YOUTUBE_COOKIE || undefined : undefined,
     visitor_data: admin ? env.YT_VISITOR_DATA || undefined : undefined,
     po_token: admin ? env.YT_PO_TOKEN || undefined : undefined

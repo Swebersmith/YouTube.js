@@ -23,7 +23,7 @@ async function handle(req: Request, env: Bindings) {
   }
   const admin = await authorize(req, env, op.access);
   const input = await parameters(req, url);
-  const ctx = await session(req, env, admin);
+  const ctx = await session(req, env, admin, ['stream','download','play','formats','dash'].includes(name));
   const result = await op.run(ctx, input);
   return result instanceof Response ? result : json({ ok: true, data: serialize(result) });
 }

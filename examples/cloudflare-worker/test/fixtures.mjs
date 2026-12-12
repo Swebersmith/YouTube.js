@@ -61,6 +61,12 @@ export function upstream(calls) {
     calls.push({ url: target, body, headers: req.headers, method: req.method });
     if (target.hostname.endsWith('.googlevideo.com')) {
       if (target.pathname === '/bad') return Response.redirect('https://example.net/file');
+      if (target.searchParams.has('range')) {
+        const [start, end] = target.searchParams.get('range').split('-').map(Number);
+        const bytes = target.searchParams.get('long') ? new Uint8Array(end-start+1).fill(start ? 2 : 1)
+          : '012345678'.slice(start,end+1);
+        return new Response(bytes, { headers: { 'content-type': 'audio/mp4', 'set-cookie': 'never=forward' } });
+      }
       if (req.headers.get('range') === 'bytes=9-') return new Response(null, { status: 416, headers: { 'content-range': 'bytes */9' } });
       if (req.headers.get('range') === 'bytes=0-1023') {
         return new Response('012345678', { status: 206, headers: { 'content-type': 'audio/mp4', 'content-range': 'bytes 0-8/9' } });
@@ -104,6 +110,10 @@ export function upstream(calls) {
     if (target.pathname.endsWith('/player')) {
       const result = structuredClone(player);
       const f = result.streamingData.adaptiveFormats[0];
+      if (body.videoId === 'longsong123') {
+        f.url += '&long=1';
+        f.contentLength = String(1024 * 1024 + 13);
+      }
       if (body.videoId === 'onlysabr123') {
         delete f.url;
         result.streamingData.serverAbrStreamingUrl = 'https://test.googlevideo.com/sabr';

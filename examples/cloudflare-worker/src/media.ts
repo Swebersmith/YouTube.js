@@ -145,53 +145,122 @@ export async function dash(ctx: Context, input: Selection) {
   return new Response(await info.toDash({ format_filter: f => !isAudio(f) || !hasAddress(f) || !!f.drm_families?.length }), { headers: { 'Content-Type': 'application/dash+xml' } });
 }
 
+// YouTube.js uses a bounded "range" query for audio. Translate it back to an
+// HTTP range for the browser and validate the byte count before forwarding.
+const blockSize = 1024 * 1024;
+function byteRange(header: string | null, length: number) {
+  const [from, to] = header?.slice(6).split('-') ?? ['0', ''];
+  const start = from ? Number(from) : Math.max(0, length - Number(to));
+  const end = from && to ? Math.min(Number(to), length - 1) : length - 1;
+  if (start > end) return null;
+  return { start, end };
+}
+
 export async function stream(ctx: Context, input: Selection, download = false) {
   const range = ctx.req.headers.get('Range');
   if (range !== null && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) {
     throw new Failure(416, 'INVALID_RANGE', '仅支持单个字节范围。');
   }
-  const { format, url } = await select(ctx, input);
-  let target = mediaURL(url);
+  const selected = await select(ctx, input);
+  const { format } = selected;
+  let source = mediaURL(selected.url);
+  const length = Number(format.content_length);
+  const knownSize = Number.isSafeInteger(length) && length > 0;
+  const bytes = knownSize ? byteRange(range, length) : null;
+  if (knownSize && !bytes) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + length } });
+  const head = ctx.req.method === 'HEAD';
+  const signal = ctx.req.signal;
   let refreshed = false;
-  const headers = new Headers(Constants.STREAM_HEADERS);
-  if (range) headers.set('Range', range);
-  // Resolve every hop again. Client headers and cookies never reach the CDN.
-  for (let hop = 0; hop < 4; hop++) {
-    const response = await fetch(target, {
-      method: ctx.req.method === 'HEAD' ? 'HEAD' : 'GET',
-      redirect: 'manual', headers, signal: ctx.req.signal
-    });
-    if (!ctx.admin && !refreshed && (response.status === 403 || response.status === 410)) {
-      await response.body?.cancel();
-      refreshed = true;
-      target = mediaURL((await select(ctx, {id: input.id, itag: format.itag}, true)).url);
-      continue;
+
+  async function getBlock(start?: number, end?: number) {
+    let target = new URL(source);
+    const headers = new Headers(Constants.STREAM_HEADERS);
+    if (start === undefined && range) headers.set('Range', range);
+    for (let hop = 0; hop < 4; hop++) {
+      if (start !== undefined) target.searchParams.set('range', start + '-' + end);
+      const response = await fetch(target, {
+        method: head ? 'HEAD' : 'GET', redirect: 'manual', headers, signal
+      });
+      if (!ctx.admin && !refreshed && (response.status === 403 || response.status === 410)) {
+        await response.body?.cancel();
+        refreshed = true;
+        const fresh = await select(ctx, { id: input.id, itag: format.itag }, true);
+        if (knownSize && Number(fresh.format.content_length) !== length) {
+          throw new Failure(502, 'MEDIA_CHANGED', '音轨已更新，请重新播放。');
+        }
+        source = mediaURL(fresh.url);
+        target = new URL(source);
+        continue;
+      }
+      if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
+        await response.body?.cancel();
+        target = mediaURL(new URL(response.headers.get('location')!, target).href);
+        continue;
+      }
+      if (response.status === 416) {
+        await response.body?.cancel();
+        return response;
+      }
+      const type = response.headers.get('content-type') || format.mime_type;
+      if (![200,206].includes(response.status) || !/^(audio\/|application\/octet-stream)/i.test(type)) {
+        await response.body?.cancel();
+        throw new Failure(502, 'MEDIA_FAILED', '媒体服务器未返回可播放的数据。', { status: response.status });
+      }
+      if (start !== undefined && end !== undefined) {
+        const size = response.headers.get('content-length');
+        const part = response.headers.get('content-range');
+        if ((size && Number(size) !== end - start + 1) || (part && part !== `bytes ${start}-${end}/${length}`)) {
+          await response.body?.cancel();
+          throw new Failure(502, 'MEDIA_RANGE', '上游返回的音频范围不匹配。');
+        }
+      }
+      return response;
     }
-    if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
-      await response.body?.cancel();
-      target = mediaURL(new URL(response.headers.get('location')!, target).href);
-      continue;
-    }
-    const out = new Headers();
-    for (const name of ['content-range', 'accept-ranges', 'content-length', 'last-modified', 'etag']) {
+    throw new Failure(502, 'TOO_MANY_REDIRECTS', '媒体服务器重定向次数过多。');
+  }
+
+  const out = new Headers({ 'Content-Type': format.mime_type, 'Accept-Ranges': 'bytes' });
+  if (download) {
+    const ext = format.mime_type.startsWith('audio/mp4') ? 'm4a' : 'webm';
+    out.set('Content-Disposition', 'attachment; filename="' + input.id + '.' + ext + '"');
+  }
+  if (!bytes) {
+    const response = await getBlock();
+    for (const name of ['content-range','content-length','accept-ranges','last-modified','etag']) {
       const value = response.headers.get(name);
       if (value) out.set(name, value);
     }
-    if (response.status === 416) {
-      await response.body?.cancel();
-      return new Response(null, { status: 416, headers: out });
-    }
-    const type = response.headers.get('content-type') || format.mime_type;
-    if (![200, 206].includes(response.status) || !/^audio\/|^application\/octet-stream/i.test(type)) {
-      await response.body?.cancel();
-      throw new Failure(502, 'MEDIA_FAILED', '媒体服务器未返回可播放的数据。', { status: response.status });
-    }
-    out.set('content-type', type);
-    if (download) {
-      const ext = format.mime_type.startsWith('audio/mp4') ? 'm4a' : 'webm';
-      out.set('Content-Disposition', 'attachment; filename="' + input.id + '.' + ext + '"');
-    }
-    return new Response(response.body, { status: response.status, headers: out });
+    return new Response(response.status === 416 ? null : response.body, { status: response.status, headers: out });
   }
-  throw new Failure(502, 'TOO_MANY_REDIRECTS', '媒体服务器重定向次数过多。');
+  const { start, end } = bytes;
+  const size = end - start + 1;
+  const status = range ? 206 : 200;
+  out.set('Content-Length', String(size));
+  if (range) out.set('Content-Range', `bytes ${start}-${end}/${length}`);
+  if (head) return new Response(null, { status, headers: out });
+
+  let last = Math.min(start + blockSize - 1, end);
+  const first = await getBlock(start, last);
+  if (first.status === 416) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + length } });
+  if (last === end) return new Response(first.body, { status, headers: out });
+
+  // Backpressure follows the player. Never buffer the whole track in Worker memory.
+  const pipe = new FixedLengthStream(size);
+  async function relay() {
+    let block = first;
+    try {
+      while (block.body && block.status !== 416) {
+        await block.body.pipeTo(pipe.writable, { preventClose: true, signal });
+        if (last === end) return await pipe.writable.close();
+        const next = last + 1;
+        last = Math.min(next + blockSize - 1, end);
+        block = await getBlock(next, last);
+      }
+      throw new Error('Incomplete audio');
+    } catch (error) {
+      await pipe.writable.abort(error).catch(() => {});
+    }
+  }
+  void relay();
+  return new Response(pipe.readable, { status, headers: out });
 }
