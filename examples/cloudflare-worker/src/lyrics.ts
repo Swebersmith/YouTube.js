@@ -1,3 +1,4 @@
+import {sify,tify} from 'chinese-conv';
 import {readBody} from './http';
 
 interface Match {
@@ -37,7 +38,21 @@ function parseLrc(raw: string) {
 const normalize = (s:string) => s.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}]/gu,'');
 
 // Public metadata only. Neither the session nor the Music video ID is sent to LRCLIB.
-export async function timedLyrics(input: {title:string; artist:string; album?:string; duration?:number}, signal: AbortSignal) {
+type Metadata = {title:string; artist:string; album?:string; duration?:number};
+export async function timedLyrics(input:Metadata, signal:AbortSignal) {
+  const budget = AbortSignal.any([signal,AbortSignal.timeout(5600)]);
+  const result = await lookup(input,budget);
+  if (result) return result;
+  for (const convert of [tify,sify]) {
+    const title = convert(input.title);
+    const artist = convert(input.artist);
+    if (title!==input.title || artist!==input.artist) {
+      return lookup({...input,title,artist,album:input.album && convert(input.album)},budget);
+    }
+  }
+}
+
+async function lookup(input:Metadata, signal:AbortSignal) {
   const url = new URL('https://lrclib.net/api/search');
   url.searchParams.set('track_name',input.title);
   url.searchParams.set('artist_name',input.artist);
@@ -53,7 +68,7 @@ export async function timedLyrics(input: {title:string; artist:string; album?:st
     && normalize(song.trackName)===normalize(input.title) && normalize(song.artistName)===normalize(input.artist)
     && (!input.duration || Math.abs(song.duration-input.duration)<=4));
   const score = (song:Match) => (input.duration ? Math.abs(song.duration-input.duration) : 0)
-    + (input.album && song.albumName===input.album ? 0 : 1);
+    + (input.album && song.albumName===input.album ? 0 : 5);
   for (const song of matches.sort((a,b)=>score(a)-score(b))) {
     const lines = parseLrc(song.syncedLyrics!);
     if (lines.length<2 || (input.duration && lines.at(-1)!.time>input.duration+2)) continue;

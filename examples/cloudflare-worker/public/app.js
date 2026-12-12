@@ -1,4 +1,4 @@
-import { officialPlayer } from './official.js';
+import { lyricView } from './lyrics.js';
 import { accountPanel } from './account.js';
 import { icon } from './icons.js';
 import { landscape } from './landscape.js';
@@ -37,12 +37,12 @@ function toast(message) {
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => $('#notice').hidden = true,4300);
 }
-async function api(method, params={}) {
+async function api(method, params={},signal) {
   const next = !!params.continuation;
   // The public catalog and lyrics do not need a Google grant.
   const credentials=['play','getLibrary','getRecap'].includes(method)?'same-origin':'omit';
   const res = await fetch('/api/music/'+method+(next ? '' : '?'+new URLSearchParams(params)), next
-    ? {credentials,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(params)} : {credentials});
+    ? {credentials,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(params)} : {credentials,signal});
   const json = await res.json().catch(()=>({}));
   if (!res.ok || !json.ok) {
     const message=json.error?.details?.status==='LOGIN_REQUIRED'
@@ -224,107 +224,124 @@ function now() {
   highlight();
 }
 let waiting=false, playRevision=0, preview=false, sampleUrl='';
-const official=officialPlayer({
-  onState(state) {
-    waiting=state===3;
-    if(state===1)remember();
-    updatePlay();
-  },
-  onTime:updateProgress,
-  onEnd() {
-    if(audio.loop){official.seek(0);official.play();}
-    else step(1);
-  },
-  onVolume(level,muted) {
-    audio.volume=level;
-    audio.muted=muted;
-    updateVolume(false);
-  }
-});
-function playing(){return official.active?official.playing:!audio.paused;}
+const localFiles = new Map();
+let lyrics, pendingSeek, objectURL, playAbort;
+function playing(){return !audio.paused;}
 function updatePlay() {
   $('#toggle').innerHTML=icon(waiting?'spin':playing()?'pause':'play');
-  $('#toggle').setAttribute('aria-label',playing()?'暂停':'播放');
+  $('#toggle').setAttribute('aria-label',waiting?'取消加载':playing()?'暂停':'播放');
   document.title=playing()?current.title+' · 声屿':'声屿 · YouTube Music';
   highlight();
 }
 function requestPlay() {
+  const version=playRevision;
   audio.play().catch(e=>{
-    if(e.name==='NotAllowedError' && !official.active) {
+    if(version===playRevision && e.name==='NotAllowedError') {
       waiting=false;updatePlay();toast('请点击播放按钮继续');
     }
   });
 }
 function stopPlayback() {
   ++playRevision;
-  official.close();
+  playAbort?.abort();
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
+  if(objectURL)URL.revokeObjectURL(objectURL);
+  objectURL=null;
+  pendingSeek=null;
   preview=false;
   waiting=false;
-}
-function useOfficial(start=0) {
-  stopPlayback();
-  showDrawer();
   $('#notice').hidden=true;
-  waiting=true;
-  official.open(current,{start,sample:!!sampleUrl,volume:audio.volume,muted:audio.muted});
-  now();
+}
+function unavailable(message) {
+  stopPlayback();
+  $('#current .sample')?.remove();
   updatePlay();
+  const note=$('#notice');
+  note.innerHTML=`<div class="problem">${esc(message)}${button('dismiss','关闭','close')}</div>
+    <div class="alternatives">${sampleUrl?'<button data-do="sample">试听 30 秒</button>':''}
+    <button data-do="attach">选本地音频</button>
+    <a href="https://music.youtube.com/watch?v=${current.id}" target="_blank" rel="noreferrer">官方页面 ↗</a></div>`;
+  note.hidden=false;
+  clearTimeout(noticeTimer);
+  noticeTimer=setTimeout(()=>note.hidden=true,10000);
 }
 function useAudio(path, sample=false) {
   const src=new URL(path,location.origin);
-  if(src.origin!==location.origin||src.pathname!=='/api/music/stream')throw new Error('音轨地址无效');
-  if(official.active)stopPlayback();
+  if(path!==objectURL && (src.origin!==location.origin||src.pathname!=='/api/music/stream'))throw new Error('音轨地址无效');
+  $('#notice').hidden=true;
   preview=sample;
   waiting=true;
   audio.src=src.href;
-  now();
   updatePlay();
-  if(preview)$('#current b').insertAdjacentHTML('afterbegin','<span class="sample">试听</span>');
+  if(sample || objectURL)$('#current b').insertAdjacentHTML('afterbegin','<span class="sample">'+(sample?'试听':'本地')+'</span>');
   requestPlay();
 }
-async function start(t, tracks=queue, mode=read('source','auto')) {
+function chooseFile(t,tracks) {
+  const picker=document.createElement('input');
+  picker.type='file';
+  picker.accept='audio/*,.mp3,.m4a,.flac,.opus,.ogg,.wav';
+  picker.onchange=()=>{
+    const file=picker.files[0];
+    if(!file)return;
+    localFiles.set(t.id,file);
+    start(t,tracks);
+  };
+  picker.click();
+}
+async function start(t, tracks=queue, at=null) {
   if (!t || !/^[\w-]{11}$/.test(t.id)) return;
   stopPlayback();
   const version=playRevision;
+  pendingSeek=at;
   current=t;
   queue=tracks.slice();
   sampleUrl='';
-  if(mode==='official')return useOfficial();
-  const preferred=read('format','auto');
-  const format=preferred==='auto' ? audio.canPlayType('audio/webm; codecs="opus"')?'any':'mp4' : preferred;
-  const params={id:t.id,check:'true'};
-  if(format!=='any')params.format=format;
   waiting=true;
   now();
   updatePlay();
+  if(localFiles.has(t.id)) {
+    objectURL=URL.createObjectURL(localFiles.get(t.id));
+    useAudio(objectURL);
+    return;
+  }
+  const preferred=read('format','auto');
+  const webm=audio.canPlayType('audio/webm; codecs="opus"');
+  const format=preferred==='auto' ? webm?'any':'mp4' : preferred;
+  const params={id:t.id,check:'true'};
+  if(format!=='any')params.format=format;
+  playAbort=new AbortController();
+  const signal=AbortSignal.any([playAbort.signal,AbortSignal.timeout(18000)]);
+  let problem='站内音频暂时不可用，请稍后重试。';
   try {
-    const data=await api('play',params);
+    let data=await api('play',params,signal);
     if(version!==playRevision)return;
     if(data.end_accessible===false) {
       sampleUrl=data.preview_url;
-      useOfficial();
-      return;
+      problem='暂时无法获取完整音轨。';
+      // Prefer a complete second encoding over a truncated primary one.
+      if(preferred==='auto') {
+        const alt=data.format.mime_type?.startsWith('audio/webm')?'mp4':'webm';
+        if((alt==='mp4'||webm) && audio.canPlayType('audio/'+alt)) {
+          const other=await api('play',{...params,format:alt},signal);
+          if(version!==playRevision)return;
+          if(other.end_accessible===true)data=other;
+        }
+      }
+      if(data.end_accessible===false)return unavailable(problem);
     }
     useAudio(data.stream_url);
   } catch(error) {
     if(version!==playRevision)return;
-    // A media URL failure is not a reason to ask the listener to log in again.
-    // Official playback runs inside the visible YouTube player, on its own origin.
-    useOfficial();
+    if(!sampleUrl && error.code==='NOT_PLAYABLE')problem='YouTube 暂未授权站内播放此曲。';
+    unavailable(problem);
   }
 }
 function toggle() {
-  if(official.active) {
-    if(official.playing)official.pause();
-    else official.play();
-    return;
-  }
   if(waiting && !audio.src){stopPlayback();updatePlay();return;}
   if(!audio.src || audio.error) start(current);
-  else if(audio.paused)requestPlay();
+  else if(audio.paused) requestPlay();
   else audio.pause();
 }
 function step(delta) {
@@ -338,12 +355,14 @@ function range(el,value) {
   el.value=value; el.style.setProperty('--pct',value*100/el.max+'%');
 }
 function duration() {
-  if(official.active)return official.duration||current.duration?.seconds||0;
   const total=Number.isFinite(audio.duration)?audio.duration:current.duration?.seconds||0;
   return preview?Math.min(30,total||30):total;
 }
 function updateProgress() {
-  const position=official.active?official.position:audio.currentTime;
+  const position=audio.currentTime;
+  lyrics?.update(position);
+  const clock=drawer.querySelector('.lyric-clock');
+  if(clock)clock.textContent=time(position)+' / '+time(duration());
   $('#elapsed').textContent=time(position);
   $('#length').textContent=time(duration());
   range($('#seek'),duration()?Math.min(1000,position*1000/duration()):0);
@@ -354,8 +373,7 @@ function volume(value) {
   save('volume',value);
   updateVolume();
 }
-function updateVolume(sync=true) {
-  if(sync && official.active)official.adjust(audio.volume,audio.muted);
+function updateVolume() {
   const level=audio.muted?0:audio.volume;
   range($('#volume'),100*level);
   $('#mute').innerHTML=icon(level?'volume':'mute');
@@ -367,13 +385,12 @@ function remember() {
   if(activeRoute==='history'){collection('最近播放',recent,'');highlight();}
 }
 audio.addEventListener('playing',()=>{
-  if(official.active)return;
   waiting=false;
   updatePlay();
   remember();
 });
-audio.addEventListener('pause',()=>{if(!official.active){if(audio.src)waiting=false;updatePlay();}});
-audio.addEventListener('waiting',()=>{if(!official.active){waiting=!audio.paused;updatePlay();}});
+audio.addEventListener('pause',()=>{if(audio.src)waiting=false;updatePlay();});
+audio.addEventListener('waiting',()=>{waiting=!audio.paused;updatePlay();});
 audio.addEventListener('timeupdate',()=>{
   updateProgress();
   if(preview && audio.currentTime>=30 && !audio.paused) {
@@ -382,18 +399,25 @@ audio.addEventListener('timeupdate',()=>{
   }
 });
 audio.addEventListener('durationchange',updateProgress);
-audio.addEventListener('ended',()=>{if(!official.active && !preview)step(1);});
+audio.addEventListener('ended',()=>{if(!preview)step(1);});
 audio.addEventListener('error',()=>{
-  if(!audio.error || official.active || !audio.src)return;
-  const position=audio.currentTime;
-  if(preview) {sampleUrl='';toast('此曲的试听片段也暂不可用');}
-  useOfficial(preview?0:position);
+  if(!audio.error || !audio.src)return;
+  if(objectURL)localFiles.delete(current.id);
+  if(preview)sampleUrl='';
+  unavailable(objectURL?'本地文件无法播放，请换一个音频。':'此音轨暂时无法播放。');
 });
-$('#seek').oninput=e=>{
-  if(official.active) official.seek(duration()*e.target.value/1000);
-  else if(Number.isFinite(audio.duration))audio.currentTime=duration()*e.target.value/1000;
+function seek(seconds) {
+  if(preview && seconds>=30){toast('试听只能跳转到前 30 秒');return false;}
+  if(!audio.src && !waiting){start(current,queue,seconds);return false;}
+  if(!audio.readyState){pendingSeek=seconds;return false;}
+  audio.currentTime=Math.max(0,Math.min(seconds,duration()||seconds));
   updateProgress();
-};
+}
+audio.addEventListener('loadedmetadata',()=>{
+  if(pendingSeek!=null) {const at=pendingSeek;pendingSeek=null;seek(at);}
+});
+audio.addEventListener('seeked',updateProgress);
+$('#seek').oninput=e=>seek(duration()*e.target.value/1000);
 $('#volume').oninput=e=>volume(e.target.value/100);
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play',()=>{if(!playing())toggle();});
@@ -401,7 +425,11 @@ if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('previoustrack',()=>step(-1));
   navigator.mediaSession.setActionHandler('nexttrack',()=>step(1));
 }
+const lyricCache=new Map();
 async function showDrawer(mode) {
+  lyrics?.dispose();
+  lyrics=null;
+  drawer.classList.toggle('lyric-panel',mode==='lyrics');
   drawerMode=mode;
   drawer.hidden=!mode;
   $('#lyrics').classList.toggle('on',mode==='lyrics');
@@ -414,12 +442,35 @@ async function showDrawer(mode) {
     highlight();
     return;
   }
-  drawer.insertAdjacentHTML('beforeend',`<div class="center">${art(current,'lyrics-art')}${byline(current)}</div><div class="verse">${icon('spin')}</div>`);
+  const track=current;
+  drawer.insertAdjacentHTML('beforeend',`<div class="lyric-head">${art(track,'lyrics-art')}${byline(track)}
+    <div class="lyric-clock"></div></div>
+    <div class="lyric-meta"><span class="lyric-info cut">正在匹配歌词…</span>
+    <button data-do="follow" hidden>回到当前句</button></div>
+    <div class="verse" tabindex="0">${icon('spin')}</div>`);
+  updateProgress();
   const verse=drawer.querySelector('.verse');
   try {
-    const data=await api('getLyrics',{id:current.id});
-    verse.textContent=data.lyrics+(data.source?'\n\n'+data.source:'');
-  } catch(error) {verse.textContent=error.message;}
+    const params={id:track.id};
+    if(track.title && track.artists?.[0]?.name) {
+      params.title=track.title.slice(0,240);
+      params.artist=track.artists[0].name.slice(0,240);
+      if(track.album?.name)params.album=track.album.name.slice(0,240);
+      if(track.duration?.seconds>0)params.duration=track.duration.seconds;
+    }
+    if(!lyricCache.has(track.id)){
+      if(lyricCache.size>=40)lyricCache.delete(lyricCache.keys().next().value);
+      lyricCache.set(track.id,api('getLyrics',params));
+    }
+    const data=await lyricCache.get(track.id);
+    if(!verse.isConnected || drawer.hidden || current.id!==track.id)return;
+    lyrics=lyricView(drawer,data,{seek,time,position:()=>audio.currentTime,duration:track.duration?.seconds||duration()});
+  } catch(error) {
+    lyricCache.delete(track.id);
+    if(!verse.isConnected)return;
+    drawer.querySelector('.lyric-info').textContent='';
+    verse.textContent=error.message;
+  }
 }
 function dialog(title,body) {
   modal.innerHTML=heading(title,button('close','关闭','close'))+body;
@@ -436,14 +487,14 @@ function create(t) {
   };
 }
 function settings() {
-  dialog('播放设置',`<form><label>播放方式<select name="source"><option value="auto">自动选择 · 优先完整播放</option><option value="official">YouTube 官方播放器</option></select></label><label>站内音频格式<select name="format"><option value="auto">自动选择</option><option value="mp4">M4A / AAC</option><option value="webm">WebM / Opus</option></select></label>
-    <p class="sub">下次播放生效。自动模式优先使用本站完整音频，无法获取时切换到官方播放器。官方播放器需要设备能直接访问 YouTube。</p>
+  dialog('播放设置',`<form><label>站内音频格式<select name="format"><option value="auto">自动选择</option><option value="mp4">M4A / AAC</option><option value="webm">WebM / Opus</option></select></label>
+    <p class="sub">自动模式会尝试可用的站内音频格式。你也可以从歌曲菜单选择本地音频，文件只在当前页面播放，不会上传。</p>
     <button class="primary">保存</button></form>`);
   const form=modal.querySelector('form');
-  for(const key of ['source','format'])form.elements[key].value=read(key,'auto');
+  form.elements.format.value=read('format','auto');
   form.onsubmit=e=>{
     e.preventDefault();
-    for(const key of ['source','format'])save(key,form.elements[key].value);
+    save('format',form.elements.format.value);
     modal.close();
   };
 }
@@ -454,7 +505,9 @@ function options(t,tracks) {
   selected=t;
   selectedTracks=tracks;
   const canRemove=activeRoute==='list';
-  dialog(t.title,choice('official','使用 YouTube 官方播放器','play')+choice('enqueue','下一首播放','next')+choice('saveTo','添加到歌单','plus')+
+  dialog(t.title,choice('attachSelected','选择本地音频','headphone')+
+    (localFiles.has(t.id)?choice('forget','移除本地音频','close'):'')+
+    `<a class="choice" href="https://music.youtube.com/watch?v=${encodeURIComponent(t.id)}" target="_blank" rel="noreferrer">${icon('arrow')}在 YouTube Music 打开</a>`+choice('enqueue','下一首播放','next')+choice('saveTo','添加到歌单','plus')+
     (canRemove ? choice('remove','从歌单移除','close') : '') +
     (t.artists?.[0]?.id?.startsWith('UC') ? choice('artist',t.artists[0].name,'headphone') : '') +
     (t.album?.id?.startsWith('MPR') ? choice('album',t.album.name,'compass') : ''));
@@ -502,14 +555,14 @@ document.addEventListener('click',e=>{
   const el=e.target;
   if(!el.closest('#search')) {suggestions.hidden=true;++suggestionRevision;}
   if(el.closest('nav a, .logo, #shade, .side-bottom'))menu(false);
-  if(!el.closest('#drawer, #player, dialog')&&drawerMode)showDrawer();
+  if(!el.closest('#drawer, #player, dialog, #notice')&&drawerMode)showDrawer();
   const b=el.closest('[data-do]');
   const row=el.closest('.song');
   const tracks=el.closest('#drawer')?queue:results;
   const t=row?tracks[+row.dataset.row]:current;
   if(!b) {
     if(row) {
-      if(t.id===current.id && (official.active || (audio.src && !audio.error))) {queue=tracks.slice();toggle();}
+      if(t.id===current.id && audio.src && !audio.error) {queue=tracks.slice();toggle();}
       else start(t,tracks);
     }
     return;
@@ -533,8 +586,13 @@ document.addEventListener('click',e=>{
     case 'mixOpen':location.hash='mix/'+slide;break;
     case 'mixPlay':start(mixes[slide].tracks[0],mixes[slide].tracks);break;
     case 'all':start(results[0],results);break;
-    case 'official':modal.close();start(selected,selectedTracks,'official');break;
-    case 'closeOfficial':stopPlayback();now();updatePlay();break;
+    case 'dismiss':$('#notice').hidden=true;break;
+    case 'attach':chooseFile(current,queue);break;
+    case 'attachSelected':modal.close();chooseFile(selected,selectedTracks);break;
+    case 'forget':
+      localFiles.delete(selected.id);
+      if(current.id===selected.id && objectURL){stopPlayback();now();updatePlay();}
+      modal.close();break;
     case 'sample':if(sampleUrl)useAudio(sampleUrl,true);break;
     case 'toggle':toggle();break;
     case 'prev':step(-1);break;

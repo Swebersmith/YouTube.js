@@ -9,9 +9,10 @@
 打开 [声屿](https://ytm.531741.xyz/) 搜索、听歌、浏览歌手和专辑。网页优先使用同域的音频和封面接口，支持播放队列、切歌、进度拖动、歌词与格式选择。收藏、自建歌单、最近播放和偏好只存在当前浏览器本地。首页精选在 `public/library.js` 中维护，搜索和探索实时请求 YouTube Music。
 
 - [接口目录](https://ytm.531741.xyz/api/music) 和 [OpenAPI](https://ytm.531741.xyz/openapi.json) 保留在同一域名。`play` 返回的 `data.url` 是 Google 临时直链，网页优先请求同域 `stream`。
-- 站内无法播放完整音轨时，网页会尝试加载 YouTube 官方嵌入播放器。也可在歌曲菜单或「播放设置」中直接选择。此时浏览器需能直接访问 YouTube 及其媒体服务器。YouTube 禁止嵌入或要求账号验证时，可点「在 YouTube Music 打开」，使用官方站点或客户端。
+- 网页只使用站内播放器。搜索、音频、封面、歌词都通过本站请求，播放时无需浏览器直连 YouTube。Google 登录和主动打开官方页面仍需直接连接相应服务。上游未提供完整音轨时，歌曲菜单可以选择你有权使用的本地音频文件，文件仅在本页有效，刷新即解除关联。
 - Cloudflare Workers Builds 已连接 `Swebersmith/YouTube.js`，生产分支为 `main`。提交此目录内的修改后，Cloudflare 安装依赖、执行 `npm run check && npm test`，成功后执行 `npm run deploy`。构建记录可在 Cloudflare 的 `youtube-music-api` 服务查看。
 - 线上公开读取不使用个人账号。启用 `API_KEY` 会让内置网页的匿名请求失败。不要把密钥写入公开静态资源。
+- 点击底部「词」或封面打开歌词，点击某一句跳转，手动滚动后可点「回到当前句」。只有纯文本时，网页按总时长均分并标注估算时间，API 不会把估算值作为实际时间戳返回。
 - 播放取决于用户到站点的连通性、出口地区、曲目授权和上游验证。请在目标运营商网络实际试播。仅有搜索结果或直链并不能证明播放成功。
 
 ## 部署到其他账户
@@ -46,6 +47,7 @@ SONG=$(curl -fsSG "$BASE/api/music/search" --data-urlencode "q=周杰伦" --data
   | jq -r 'first(.data.items[] | select(.type == "song" and .id != null) | .id)')
 curl -fsSG "$BASE/api/music/getInfo" --data-urlencode "id=$SONG"
 curl -fsSG "$BASE/api/music/getLyrics" --data-urlencode "id=$SONG"
+curl -fsSG "$BASE/api/music/getLyrics" --data-urlencode "id=kXmM_qiOwrs" --data-urlencode "title=妳聽得到" --data-urlencode "artist=周杰倫" --data-urlencode "album=葉惠美" --data-urlencode "duration=231"
 curl -fsSG "$BASE/api/music/formats" --data-urlencode "id=$SONG"
 curl -fsSG "$BASE/api/music/play" --data-urlencode "id=$SONG" --data-urlencode "format=mp4"
 curl -fsS -r 0-1023 -D - -o /dev/null "$BASE/api/music/stream?id=$SONG"
@@ -53,7 +55,7 @@ curl -fsS -r 0-1023 -D - -o /dev/null "$BASE/api/music/stream?id=$SONG"
 
 - `search` 返回 `data.items`，歌曲条目包括 `id`、`title`、`artists`、`album`、`thumbnail` 和 `duration`。上游未提供的字段会省略。分区详情见 `data.contents`。
 - `play` 返回临时直链 `data.url`、相对路径 `data.stream_url`、格式 `data.format`、过期时间 `data.expires` 和官方音乐页面 `data.music_url`。直链可能绑定请求 IP。使用 `new URL(data.stream_url, BASE)` 可经 Worker 转发，播放器也可以直接请求 `stream?id=歌曲ID`。
-- `play?check=true&id=歌曲ID` 增加 `data.end_accessible` 和 `data.preview_url`。前者表示本次能否读取音轨末尾，检查失败或无法判断时可能为 null。直链和分段 URL 保持原样。尾段不可读取时网页转到官方播放器。只有手动点「试听 30 秒」才使用 `preview_url`。检查成功也不能保证后续网络或分段始终可用。
+- `play?check=true&id=歌曲ID` 增加 `data.end_accessible` 和 `data.preview_url`。前者表示本次能否读取音轨末尾，检查失败或无法判断时可能为 null。直链和分段 URL 保持原样。尾段不可读取时，网页自动模式会尝试其他兼容音频格式。只有手动点「试听 30 秒」才使用 `preview_url`。检查成功也不能保证后续网络或分段始终可用。
 - `stream` 按需传输音频，支持单段 `Range` 和 `HEAD`。仅向经过校验的 `*.googlevideo.com` 媒体地址发请求。不会把调用者的授权头或 Cookie 转给媒体服务器。Worker 将上游分段转换为标准 200、206 或 416 响应。不会转码。
 - 有密钥时，HTML 的 `<audio src>` 无法自定义授权头。请通过能设置请求头的客户端或自有后端调用。不要在查询字符串中拼接密钥。
 - `data.continuation` 非空时，可把令牌作为 JSON 发送到原接口。搜索翻页只传 `continuation`，队列翻页还需原歌曲 ID，并建议带上上页的 `playlist_id`。使用 GET 时对令牌做 URL 编码。
@@ -73,7 +75,7 @@ curl -fsS "$BASE/api/music/search" -H 'Content-Type: application/json' \
 | `getSearchSuggestions` | `q` | 联想词和音乐条目 |
 | `getInfo` | `id`、可选 `playlist_id` | 歌曲元数据、可播放状态、分区列表 |
 | `getTab` | `id`、`tab` | 按分区标题或页面类型取内容 |
-| `getLyrics` | `id` | 歌词和来源，无歌词时返回 404 |
+| `getLyrics` | `id`、可选 `title`、`artist`、`album`、`duration`（秒） | 同时提供歌名与歌手时，优先按版本匹配 LRCLIB 逐句歌词，`lines[].time` 为起始秒数。无匹配时回退 YouTube Music 纯文本，无歌词时返回 404 |
 | `getRelated` | `id` | 相关推荐 |
 | `getUpNext` | `id`、可选 `automix`、`continuation`、`playlist_id` | 播放队列，automix 默认 true |
 | `getHomeFeed` | 可选 `filter`、`continuation` | 音乐首页和分类 |
