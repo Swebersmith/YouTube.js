@@ -88,12 +88,6 @@ test('audio selection, DASH, restricted tracks and rejection of muxed video', as
   assert.equal(sabr.status, 422);
   assert.equal((await sabr.json()).error.details.sabr, true);
 });
-test('optional Music Android selection remains on the music client across playback requests', async () => {
-  const result = await data('play?id=' + id + '&client=android');
-  assert.equal(calls.findLast(c => c.body?.videoId).body.context.client.clientName, 'ANDROID_MUSIC');
-  assert.equal(result.stream_url, '/api/music/stream?id=' + id + '&itag=140&client=android');
-  assert.equal((await secured.fetch('/api/music/play?id=' + id + '&client=android', { headers: admin })).status, 400);
-});
 test('QuickJS deciphers a signed URL inside workerd using an extracted script', async () => {
   const r = await app.fetch('/api/music/play?id=decipher123');
   const result = await r.json();
@@ -133,6 +127,17 @@ test('browser range playback joins bounded audio blocks and supports seeking to 
   const seek = await app.fetch(path, { headers: { Range: 'bytes=-13' } });
   assert.equal(seek.headers.get('content-range'), 'bytes 1048576-1048588/1048589');
   assert.equal((await seek.arrayBuffer()).byteLength, 13);
+});
+test('checking the tail distinguishes complete audio from previews without changing direct links', async () => {
+  const full = await data('play?id=' + id + '&check=true');
+  assert.equal(full.end_accessible, true);
+  const partial = await data('play?id=limited1234&check=true');
+  assert.equal(partial.end_accessible, false);
+  assert.match(partial.url, /^https:\/\/test.googlevideo.com\//);
+  assert.equal(partial.preview_url, partial.stream_url + '&preview=true');
+  const response = await app.fetch(partial.preview_url, {headers:{range:'bytes=0-'}});
+  assert.equal(response.status, 206);
+  assert.equal((await response.arrayBuffer()).byteLength, 576000);
 });
 test('cover proxy accepts only music image hosts', async () => {
   const covers = runtime(async req => new Response('img', { headers: { 'Content-Type': 'image/jpeg' } }));

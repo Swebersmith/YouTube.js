@@ -116,3 +116,4 @@ h1,h2,.detail p{overflow-wrap:anywhere}
 @media(max-width:380px){#player [data-do=prev]{display:none}.song{gap:6px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 
+.sample{display:inline-block;margin-right:6px;font-size:10px;font-weight:500;color:var(--accent);border:1px solid;border-radius:4px;padding:0 3px;vertical-align:2px}

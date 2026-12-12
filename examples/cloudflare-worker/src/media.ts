@@ -3,8 +3,8 @@ import { Constants, FormatUtils, type Context, loadPlayer, type Misc, Utils, YTM
 import { Failure } from './http';
 
 export const trackId = z.string().regex(/^[\w-]{11}$/);
-export const audioTrack = z.strictObject({id: trackId, client: z.enum(['web','android']).optional()});
-export const selection = audioTrack.extend({
+export const selection = z.strictObject({
+  id: trackId,
   itag: z.coerce.number().int().positive().optional(),
   quality: z.enum(['best', 'bestefficiency']).optional(),
   format: z.enum(['mp4', 'webm', 'any']).optional(),
@@ -30,18 +30,18 @@ async function getMedia(ctx: Context, input: Selection, playback = false) {
   // WEB_REMIX may need the player's signature timestamp in the initial request.
   // Direct, unsigned audio remains usable if the script is unavailable.
   let playerError: unknown;
-  if (playback && input.client !== 'android') {
+  if (playback) {
     try { await loadPlayer(ctx); } catch (error) { playerError = error; }
   }
-  if (input.client === 'android' && ctx.admin) {
-    throw new Failure(400, 'CLIENT_CONFLICT', '账号模式使用网页音乐客户端。');
-  }
-  // Music.getInfo hardcodes WEB_REMIX. Use the SDK's Music Android
-  // client for anonymous audio requests when explicitly selected.
+  // Only the Music player response is needed here. Music.getInfo would
+  // also download and parse an entire queue on each playback request.
   async function fetchInfo() {
-    if (input.client !== 'android') return ctx.music.getInfo(input.id);
     const response = await ctx.session.actions.execute('/player', {
-      client: 'YTMUSIC_ANDROID', videoId: input.id, isAudioOnly: true
+      client: 'YTMUSIC', videoId: input.id,
+      playbackContext: { contentPlaybackContext: {
+        vis: 0, splay: false, lactMilliseconds: '-1', signatureTimestamp: ctx.session.player?.signature_timestamp
+      } },
+      ...(ctx.session.po_token && { serviceIntegrityDimensions: { poToken: ctx.session.po_token } })
     });
     return new YTMusic.TrackInfo([response], ctx.session.actions, Utils.generateRandomString(16));
   }
@@ -74,8 +74,7 @@ async function resolveTrack(ctx: Context, input: Selection) {
   const { info, data, tracks, playerError } = await getMedia(ctx, input, true);
   let selected: Misc.Format;
   try {
-    const { client, ...options } = input;
-    selected = FormatUtils.chooseFormat({ format: 'any', ...options, type: 'audio' },
+    selected = FormatUtils.chooseFormat({ format: 'any', ...input, type: 'audio' },
       { ...data, formats: [], adaptive_formats: tracks.filter(f => hasAddress(f) && !f.drm_families?.length) });
   } catch {
     throw new Failure(422, 'NO_FORMAT', '没有匹配的独立音轨，请通过 formats 查看可用格式。', {
@@ -85,7 +84,6 @@ async function resolveTrack(ctx: Context, input: Selection) {
     });
   }
   if (playerError && needsPlayer(selected)) throw playerError;
-  if (!ctx.session.player && needsPlayer(selected)) await loadPlayer(ctx);
   const raw = await selected.decipher(ctx.session.player);
   if (!raw) throw new Failure(502, 'NO_URL', '该轨道没有独立的媒体地址。');
   const url = mediaURL(raw);
@@ -95,7 +93,6 @@ async function resolveTrack(ctx: Context, input: Selection) {
   url.searchParams.set('cpn', info.cpn);
   if (ctx.session.po_token && !url.searchParams.has('pot')) url.searchParams.set('pot', ctx.session.po_token);
   const query = new URLSearchParams({ id: input.id, itag: String(selected.itag) });
-  if (input.client) query.set('client', input.client);
   return {
     id: input.id, music_url: 'https://music.youtube.com/watch?v=' + input.id, title: info.basic_info.title, expires: data.expires,
     format: selected, url: url.href, stream_url: '/api/music/stream?' + query,
@@ -121,20 +118,19 @@ async function select(ctx: Context, input: Selection, refresh = false) {
   if (ctx.admin) return resolveTrack(ctx, input);
   const cache = await caches.open('music-public-tracks');
   const key = new URL('/_audio/v1', ctx.req.url);
-  for (const [k, v] of Object.entries(input)) if (v !== undefined) key.searchParams.set(k, String(v));
+  for (const [k, v] of Object.entries(input)) key.searchParams.set(k, String(v));
   key.searchParams.sort();
   if (!refresh) {
     const hit = await cache.match(key.href).catch(() => undefined);
     if (hit) return hit.json<Awaited<ReturnType<typeof resolveTrack>>>();
   }
   const result = await resolveTrack(ctx, input);
-  const ttl = Math.min(300, Math.floor((result.expires.getTime() - Date.now()) / 1000) - 60);
+  const ttl = Math.min(900, Math.floor((result.expires.getTime() - Date.now()) / 1000) - 60);
   if (ttl > 0) {
     const response = Response.json(result, { headers: { 'Cache-Control': 'public, max-age=' + ttl } });
     await cache.put(key.href, response).catch(() => {});
     const exact = new URL('/_audio/v1', ctx.req.url);
     exact.search = new URL(result.stream_url, ctx.req.url).search;
-    exact.searchParams.sort();
     if (key.href !== exact.href) {
       await cache.put(exact.href, Response.json(result, { headers: { 'Cache-Control': 'public, max-age=' + ttl } })).catch(() => {});
     }
@@ -142,10 +138,39 @@ async function select(ctx: Context, input: Selection, refresh = false) {
   return result;
 }
 
-export async function play(ctx: Context, input: Selection) {
+// Probe only a small suffix of the chosen public audio track, without sending
+// cookies, authorization headers or URL data to a third party.
+async function checkEnd(ctx: Context, result: Awaited<ReturnType<typeof resolveTrack>>) {
+  const size = result.format.content_length;
+  if (!size) return null;
+  const target = mediaURL(result.url);
+  const count = Math.min(size,1024);
+  target.searchParams.set('range', (size-count) + '-' + (size-1));
+  const res = await fetch(target, { headers: Constants.STREAM_HEADERS, redirect: 'manual',
+    signal: AbortSignal.any([AbortSignal.timeout(8000), ctx.req.signal]) });
+  const type = res.headers.get('content-type') ?? '';
+  if (!res.ok || !res.body || !/^(audio\/|application\/octet-stream)/i.test(type)) {
+    await res.body?.cancel();
+    return false;
+  }
+  const reader = res.body.getReader();
+  let total = 0;
+  try {
+    while (total <= count) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+    }
+    return total === count;
+  } finally { await reader.cancel(); }
+}
+
+export async function play(ctx: Context, { check, ...input }: Selection & { check?: boolean }) {
   const result = await select(ctx, input);
   const { url, signature_cipher, cipher, ...format } = result.format;
-  return { ...result, format };
+  if (!check) return { ...result, format };
+  const end_accessible = await checkEnd(ctx, result).catch(() => null);
+  return { ...result, format, end_accessible, preview_url: result.stream_url + '&preview=true' };
 }
 
 export async function dash(ctx: Context, input: Selection) {
@@ -172,7 +197,7 @@ function byteRange(header: string | null, length: number) {
   return { start, end };
 }
 
-export async function stream(ctx: Context, input: Selection, download = false) {
+export async function stream(ctx: Context, input: Selection, download = false, preview = false) {
   const range = ctx.req.headers.get('Range');
   if (range !== null && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) {
     throw new Failure(416, 'INVALID_RANGE', '仅支持单个字节范围。');
@@ -180,8 +205,12 @@ export async function stream(ctx: Context, input: Selection, download = false) {
   const selected = await select(ctx, input);
   const { format } = selected;
   let source = mediaURL(selected.url);
-  const length = Number(format.content_length);
+  const sourceLength = Number(format.content_length);
+  // Serve a bounded beginning for the player's clearly labelled 30 s preview.
+  // The extra few seconds cover container headers and variable audio bitrate.
+  const length = preview ? Math.min(sourceLength, Math.ceil((format.average_bitrate || format.bitrate) * 36 / 8), blockSize) : sourceLength;
   const knownSize = Number.isSafeInteger(length) && length > 0;
+  if (preview && !knownSize) throw new Failure(422, 'NO_PREVIEW', '没有可供试听的音轨。');
   const bytes = knownSize ? byteRange(range, length) : null;
   if (knownSize && !bytes) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + length } });
   const head = ctx.req.method === 'HEAD';
@@ -200,8 +229,8 @@ export async function stream(ctx: Context, input: Selection, download = false) {
       if (!ctx.admin && !refreshed && (response.status === 403 || response.status === 410)) {
         await response.body?.cancel();
         refreshed = true;
-        const fresh = await select(ctx, { id: input.id, itag: format.itag, client: input.client }, true);
-        if (knownSize && Number(fresh.format.content_length) !== length) {
+        const fresh = await select(ctx, { id: input.id, itag: format.itag }, true);
+        if (knownSize && Number(fresh.format.content_length) !== sourceLength) {
           throw new Failure(502, 'MEDIA_CHANGED', '音轨已更新，请重新播放。');
         }
         source = mediaURL(fresh.url);
@@ -225,7 +254,7 @@ export async function stream(ctx: Context, input: Selection, download = false) {
       if (start !== undefined && end !== undefined) {
         const size = response.headers.get('content-length');
         const part = response.headers.get('content-range');
-        if ((size && Number(size) !== end - start + 1) || (part && part !== `bytes ${start}-${end}/${length}`)) {
+        if ((size && Number(size) !== end - start + 1) || (part && part !== `bytes ${start}-${end}/${sourceLength}`)) {
           await response.body?.cancel();
           throw new Failure(502, 'MEDIA_RANGE', '上游返回的音频范围不匹配。');
         }

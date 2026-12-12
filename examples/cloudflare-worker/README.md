@@ -52,7 +52,8 @@ curl -fsS -r 0-1023 -D - -o /dev/null "$BASE/api/music/stream?id=$SONG"
 
 - `search` 返回 `data.items`，歌曲条目包括 `id`、`title`、`artists`、`album`、`thumbnail` 和 `duration`。上游未提供的字段会省略。分区详情见 `data.contents`。
 - `play` 返回临时直链 `data.url`、相对路径 `data.stream_url`、格式 `data.format`、过期时间 `data.expires` 和官方音乐页面 `data.music_url`。直链可能绑定请求 IP。使用 `new URL(data.stream_url, BASE)` 可经 Worker 转发，播放器也可以直接请求 `stream?id=歌曲ID`。
-- `stream` 按需传输音频，支持单段 `Range` 和 `HEAD`。仅向经过校验的 `*.googlevideo.com` 媒体地址发请求。不会把调用者的授权头或 Cookie 转给媒体服务器。转发遵循上游实际返回的 200、206 或 416。不会转码。
+- `play?check=true&id=歌曲ID` 增加 `data.end_accessible` 和 `data.preview_url`。前者表示本次能否读取音轨末尾，检查失败或无法判断时可能为 null。直链和分段 URL 保持原样。网页对尾段检查失败的曲目仅尝试播放可读取的前 30 秒，并标明试听。上游拒绝访问时会显示失败提示。
+- `stream` 按需传输音频，支持单段 `Range` 和 `HEAD`。仅向经过校验的 `*.googlevideo.com` 媒体地址发请求。不会把调用者的授权头或 Cookie 转给媒体服务器。Worker 将上游分段转换为标准 200、206 或 416 响应。不会转码。
 - 有密钥时，HTML 的 `<audio src>` 无法自定义授权头。请通过能设置请求头的客户端或自有后端调用。不要在查询字符串中拼接密钥。
 - `data.continuation` 非空时，可把令牌作为 JSON 发送到原接口。搜索翻页只传 `continuation`，队列翻页还需原歌曲 ID，并建议带上上页的 `playlist_id`。使用 GET 时对令牌做 URL 编码。
 
@@ -90,7 +91,7 @@ curl -fsS "$BASE/api/music/search" -H 'Content-Type: application/json' \
 | `addToWatchHistory` | `id` | 将曲目加入播放历史，需显式启用 |
 | `updateWatchTime` | `id`、`seconds` 数值 | 更新播放进度，需显式启用 |
 
-匿名播放和 formats 可选择音乐客户端 `client=web|android`，默认网页端。选轨支持 `format=any|mp4|webm`、`quality=best|bestefficiency`、`codec`、`language` 或指定 `itag`。默认选择最高码率的匹配独立音轨。浏览器需要 AAC 时可用 `format=mp4`。指定 itag 时按该编号选择。歌单和专辑 ID 请直接使用音乐搜索结果中的值。
+选轨支持 `format=any|mp4|webm`、`quality=best|bestefficiency`、`codec`、`language` 或指定 `itag`。默认选择最高码率的匹配独立音轨。浏览器需要 AAC 时可用 `format=mp4`。指定 itag 时按该编号选择。歌单和专辑 ID 请直接使用音乐搜索结果中的值。
 
 ## 账号与安全
 

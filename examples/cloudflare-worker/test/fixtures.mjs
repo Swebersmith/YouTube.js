@@ -63,6 +63,7 @@ export function upstream(calls) {
       if (target.pathname === '/bad') return Response.redirect('https://example.net/file');
       if (target.searchParams.has('range')) {
         const [start, end] = target.searchParams.get('range').split('-').map(Number);
+        if (target.searchParams.has('limited') && start > 600000) return new Response(null, {status:403});
         const bytes = target.searchParams.get('long') ? new Uint8Array(end-start+1).fill(start ? 2 : 1)
           : '012345678'.slice(start,end+1);
         return new Response(bytes, { headers: { 'content-type': 'audio/mp4', 'set-cookie': 'never=forward' } });
@@ -110,6 +111,10 @@ export function upstream(calls) {
     if (target.pathname.endsWith('/player')) {
       const result = structuredClone(player);
       const f = result.streamingData.adaptiveFormats[0];
+      if (body.videoId === 'limited1234') {
+        f.url += '&long=1&limited=1';
+        f.contentLength = '3456789';
+      }
       if (body.videoId === 'longsong123') {
         f.url += '&long=1';
         f.contentLength = String(1024 * 1024 + 13);

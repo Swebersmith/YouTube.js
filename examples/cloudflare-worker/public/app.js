@@ -39,8 +39,13 @@ async function api(method, params={}) {
   const next = !!params.continuation;
   const res = await fetch('/api/music/'+method+(next ? '' : '?'+new URLSearchParams(params)), next
     ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(params)} : {});
-  const json = await res.json();
-  if (!res.ok || !json.ok) throw new Error(json.error?.message || '上游暂时不可用');
+  const json = await res.json().catch(()=>({}));
+  if (!res.ok || !json.ok) {
+    const message=json.error?.details?.status==='LOGIN_REQUIRED'
+      ? 'YouTube 要求登录验证，当前匿名会话无法播放，请稍后重试。'
+      : json.error?.message || '服务暂时不可用，请稍后重试。';
+    throw Object.assign(new Error(message),{code:json.error?.code});
+  }
   return json.data;
 }
 function art(t, cls='') {
@@ -214,7 +219,7 @@ function now() {
   updateProgress();
   highlight();
 }
-let waiting=false, retryTimer, attempt=0;
+let waiting=false, retryTimer, attempt=0, playRevision=0, preview=false;
 function updatePlay() {
   $('#toggle').innerHTML=icon(waiting?'spin':audio.paused?'play':'pause');
   $('#toggle').setAttribute('aria-label',audio.paused?'播放':'暂停');
@@ -228,23 +233,51 @@ function requestPlay() {
     }
   });
 }
-function start(t, tracks=queue, retry=false) {
+async function start(t, tracks=queue, retry=false) {
   if (!t) return;
+  const version = ++playRevision;
   clearTimeout(retryTimer);
   if(!retry)attempt=0;
   current=t;
   queue=tracks.slice();
-  const preferred = read('format','auto');
-  const format = preferred==='auto' ? audio.canPlayType('audio/webm; codecs="opus"')?'any':'mp4' : preferred;
-  const params = new URLSearchParams({id:t.id});
-  if(format!=='any')params.set('format',format);
-  audio.src='/api/music/stream?'+params;
+  preview=false;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  const preferred=read('format','auto');
+  const format=preferred==='auto' ? audio.canPlayType('audio/webm; codecs="opus"')?'any':'mp4' : preferred;
+  const params={id:t.id,check:'true'};
+  if(format!=='any')params.format=format;
   waiting=true;
-  requestPlay();
   now();
   updatePlay();
+  try {
+    const data=await api('play',params);
+    if(version!==playRevision)return;
+    preview=data.end_accessible===false;
+    const src=new URL(preview?data.preview_url:data.stream_url,location.origin);
+    if(src.origin!==location.origin||src.pathname!=='/api/music/stream')throw new Error('音轨地址无效');
+    audio.src=src.href;
+    if(preview) {
+      $('#current b').insertAdjacentHTML('afterbegin','<span class="sample">试听</span>');
+      toast('未能读取完整音轨，尝试播放前 30 秒');
+    }
+    requestPlay();
+  } catch(error) {
+    if(version!==playRevision)return;
+    if(!retry && error.code!=='NOT_PLAYABLE' && error.code!=='NO_FORMAT') {
+      retryTimer=setTimeout(()=>start(current,queue,true),1200);
+      return;
+    }
+    waiting=false;
+    updatePlay();
+    toast(error.message);
+  }
 }
 function toggle() {
+  if(waiting && !audio.src){
+    ++playRevision;clearTimeout(retryTimer);waiting=false;updatePlay();return;
+  }
   if(!audio.src || audio.error) start(current);
   else if(audio.paused)requestPlay();
   else audio.pause();
@@ -259,7 +292,10 @@ function step(delta) {
 function range(el,value) {
   el.value=value; el.style.setProperty('--pct',value*100/el.max+'%');
 }
-function duration() {return Number.isFinite(audio.duration)?audio.duration:current.duration?.seconds||0;}
+function duration() {
+  const total=Number.isFinite(audio.duration)?audio.duration:current.duration?.seconds||0;
+  return preview?Math.min(30,total||30):total;
+}
 function updateProgress() {
   $('#elapsed').textContent=time(audio.currentTime);
   $('#length').textContent=time(duration());
@@ -284,14 +320,20 @@ audio.addEventListener('playing',()=>{
   recent.unshift(current);recent.splice(100);save('recent',recent);
   if(activeRoute==='history'){collection('最近播放',recent,'');highlight();}
 });
-audio.addEventListener('pause',()=>{waiting=false;updatePlay();});
+audio.addEventListener('pause',()=>{if(audio.src)waiting=false;updatePlay();});
 audio.addEventListener('waiting',()=>{waiting=!audio.paused;updatePlay();});
-audio.addEventListener('timeupdate',updateProgress);
+audio.addEventListener('timeupdate',()=>{
+  updateProgress();
+  if(preview && audio.currentTime>=30 && !audio.paused) {
+    if(audio.loop)audio.currentTime=0;
+    else step(1);
+  }
+});
 audio.addEventListener('durationchange',updateProgress);
 audio.addEventListener('ended',()=>step(1));
 audio.addEventListener('error',()=>{
   if(!audio.error)return;
-  if(!attempt++ && audio.error.code!==MediaError.MEDIA_ERR_DECODE) {
+  if(!attempt++ && audio.currentTime===0 && audio.error.code!==MediaError.MEDIA_ERR_DECODE) {
     waiting=true;
     retryTimer=setTimeout(()=>start(current,queue,true),1100);
   } else {
