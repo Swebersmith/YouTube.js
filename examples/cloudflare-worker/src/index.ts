@@ -25,11 +25,30 @@ async function handle(req: Request, env: Bindings) {
   if (!op.methods.includes(req.method)) {
     throw new Failure(405, 'METHOD_NOT_ALLOWED', '该接口支持 ' + op.methods.join('、') + '。');
   }
-  const {admin, google} = await authorize(req, env, op.access, name === 'cover');
+  const browser = !req.headers.has('Authorization') && !req.headers.has('X-Google-Access-Token');
+  const publicStream = browser && name === 'stream' && req.method !== 'POST' && url.searchParams.get('public') === 'true';
+  const {admin, google} = await authorize(req, env, op.access, name === 'cover' || publicStream);
   const input = await parameters(req, url);
-  const ctx = await session(req, env, admin, ['stream','download','play','formats','dash'].includes(name), google);
-  const result = await op.run(ctx, input);
-  return result instanceof Response ? result : json({ ok: true, data: serialize(result) });
+  const playback = ['stream','download','play','formats','dash'].includes(name);
+  const anonymousPost = browser && name === 'stream' && req.method === 'POST' && (input?.public === true || input?.public === 'true');
+  const ctx = await session(req, env, admin, playback, anonymousPost ? undefined : google);
+  let result: unknown;
+  let fallback = false;
+  try {
+    result = await op.run(ctx, input);
+  } catch (error) {
+    // A web login is optional for public tracks. Never retry an explicit API
+    // credential, personal data, a denied track or a write as an anonymous user.
+    if (!browser || !google || !['play','stream','formats'].includes(name) ||
+      !(error instanceof Failure) || error.code !== 'GOOGLE_GRANT_REJECTED') throw error;
+    const anonymous = await session(req,env,false,true);
+    anonymous.publicFallback = true;
+    fallback = true;
+    result = await op.run(anonymous,input);
+  }
+  const response = result instanceof Response ? result : json({ok:true,data:serialize(result)});
+  if (fallback) response.headers.set('X-Music-Access','public-fallback');
+  return response;
 }
 
 function failure(e: unknown) {

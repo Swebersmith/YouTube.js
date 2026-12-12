@@ -34,7 +34,7 @@ export function accountPanel({dialog, toast, stop}) {
     let body='';
     if(state.authenticated) {
       body=`<p>已授权 YouTube 只读访问，至 ${when(state.expires_at)} 有效。</p>
-        <p class="sub">本站会自动将授权用于音乐请求。可听范围取决于账号、地区和曲目权限。个人歌单和收藏仍保存在此浏览器中。</p>
+        <p class="sub">在网页听歌无需生成 API 令牌。Google 只读授权不能解锁受限歌曲，播放权限由 YouTube 判断。个人歌单和收藏仅保存在此浏览器中。</p>
         <div class="grant-tools">
         ${control('issue','生成 API 令牌 · 最长 10 分钟')}
         ${control('revoke','撤销 API 令牌')}
@@ -42,12 +42,12 @@ export function accountPanel({dialog, toast, stop}) {
         <p class="sub">重新生成会让旧令牌立即失效。退出本站会同时撤销 API 令牌。</p>`;
     } else if (state.configured) {
       body=`<p>使用自己的 Google 账号授权本站访问 YouTube。</p>
-        <p class="sub">仅申请只读权限，登录最长一小时。授权将用于当前浏览器的音乐请求，不会写入 YouTube 播放历史。登录后仍需符合地区、会员和曲目授权要求。</p>
+        <p class="sub">听歌无需登录或生成 API 令牌。登录后可授权本站尝试读取你的音乐库，有效期最长一小时。播放仍受地区、会员和曲目权限限制。</p>
         <a class="google-start" href="${loginURL}">使用 Google 账号登录</a>
         <p class="sub">登录在 Google 官方页面完成。本站不接收账号密码或 Google Cookie。</p>`;
     } else {
       body=`<p>本站尚未启用 Google 登录</p>
-        <p class="sub">目前可以匿名搜索和听歌。需登录验证的歌曲暂时无法播放。</p>
+        <p class="sub">可以匿名搜索和听歌。需登录验证的歌曲请在 YouTube Music 打开。</p>
         <a class="link" href="https://github.com/Swebersmith/YouTube.js/tree/main/examples/cloudflare-worker#google-oauth" target="_blank" rel="noopener noreferrer">查看站点管理员配置说明 ↗</a>`;
     }
     dialog('Google 账号',`<div class="auth-panel"><div class="auth-message" role="status" hidden></div>${body}<a class="link" href="/privacy" target="_blank" rel="noopener">账号和隐私 ↗</a></div>`);

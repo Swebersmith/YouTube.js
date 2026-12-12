@@ -11,6 +11,7 @@ const appKeys = { GOOGLE_CLIENT_ID:'test.apps.googleusercontent.com', GOOGLE_CLI
 const calls = [];
 const music = upstream(calls);
 const grants = [];
+let rejectedRequests = 0;
 const app = runtime(async req=>{
   if(req.url==='https://oauth2.googleapis.com/token'){
     const form = new URLSearchParams(await req.text());
@@ -27,6 +28,7 @@ const app = runtime(async req=>{
       return Response.json({playabilityStatus:{status:'LOGIN_REQUIRED'}});
     }
     if(req.headers.get('authorization')==='Bearer google-secret-access-token-rejected') {
+      rejectedRequests++;
       return new Response('private upstream message',{status:403});
     }
   }
@@ -143,4 +145,31 @@ test('an existing backend OAuth grant is scoped to Music, invalid access is neve
   const rejected=await app.fetch('/api/music/play?id=private1234',{headers:{'X-Google-Access-Token':raw+'rejected'}});
   assert.equal(rejected.status,403);
   assert.doesNotMatch(await rejected.text(),/private upstream|google-secret/);
+});
+
+test('browser login rejection uses public playback only for available music, including range requests',async()=>{
+  const cookie = await signIn('rejected');
+  const before = rejectedRequests;
+  const path = '/api/music/play?id='+id+'&check=true';
+  const res = await app.fetch(path,{headers:{cookie}});
+  assert.equal(res.status,200);
+  assert.equal(res.headers.get('x-music-access'),'public-fallback');
+  const track=(await res.json()).data;
+  assert.equal(track.public_fallback,true);
+  assert.equal(track.end_accessible,true);
+  assert.equal(track.stream_url,'/api/music/stream?id='+id+'&itag=140&public=true');
+  assert.equal(track.preview_url,track.stream_url+'&preview=true');
+  const stream=await app.fetch(track.stream_url,{headers:{cookie,range:'bytes=3-6'}});
+  assert.equal(stream.status,206);
+  assert.equal(await stream.text(),'3456');
+  assert.equal(rejectedRequests,before+1);
+  assert.equal((await status(cookie)).authenticated,true);
+  assert.equal((await app.fetch('/api/music/play?id=private1234',{headers:{cookie}})).status,422);
+  const key=(await (await post('token',cookie)).json()).data.token;
+  const strict=await app.fetch(path,{headers:{Authorization:'Bearer '+key}});
+  assert.equal(strict.status,403);
+  assert.equal((await strict.json()).error.code,'GOOGLE_GRANT_REJECTED');
+  const pub=(await (await app.fetch(path)).json()).data;
+  assert.equal(pub.public_fallback,undefined);
+  assert.equal(pub.stream_url,'/api/music/stream?id='+id+'&itag=140');
 });

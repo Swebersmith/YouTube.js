@@ -66,6 +66,18 @@
     <button data-do="drawer" aria-label="播放队列"><i data-icon="queue"></i></button>
   </div>
 </footer>
+<section id="official" hidden aria-label="YouTube 官方播放器">
+  <div class="official-top">
+    <strong>YouTube</strong>
+    <a class="link" target="_blank" rel="noopener noreferrer">在 YouTube Music 打开<i data-icon="arrow"></i></a>
+    <button data-do="closeOfficial" aria-label="停止并关闭官方播放器"><i data-icon="close"></i></button>
+  </div>
+  <div class="video-slot"></div>
+  <div class="official-bottom">
+    <span role="status"></span>
+    <button data-do="sample" hidden>试听 30 秒</button>
+  </div>
+</section>
 <section id="drawer" hidden aria-label="播放详情"></section>
 <dialog id="modal"></dialog>
 <div id="notice" role="status" hidden></div>

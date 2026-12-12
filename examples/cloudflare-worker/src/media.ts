@@ -176,9 +176,14 @@ async function checkEnd(ctx: Context, result: Awaited<ReturnType<typeof resolveT
 export async function play(ctx: Context, { check, ...input }: Selection & { check?: boolean }) {
   const result = await select(ctx, input);
   const { url, signature_cipher, cipher, ...format } = result.format;
-  if (!check) return { ...result, format };
+  // Pin a public fallback to the same access mode for all range requests.
+  // Do not mutate the version in the shared metadata cache.
+  const selected = ctx.publicFallback
+    ? { ...result, format, public_fallback: true, stream_url: result.stream_url + '&public=true' }
+    : { ...result, format };
+  if (!check) return selected;
   const end_accessible = await checkEnd(ctx, result).catch(() => null);
-  return { ...result, format, end_accessible, preview_url: result.stream_url + '&preview=true' };
+  return { ...selected, end_accessible, preview_url: selected.stream_url + '&preview=true' };
 }
 
 export async function dash(ctx: Context, input: Selection) {

@@ -6,9 +6,10 @@
 
 ## 线上服务与自动部署
 
-打开 [声屿](https://ytm.531741.xyz/) 搜索、听歌、浏览歌手和专辑。网页使用同域的音频和封面接口，支持播放队列、切歌、进度拖动、歌词与格式选择。收藏、自建歌单、最近播放和偏好只存在当前浏览器本地。首页精选在 `public/library.js` 中维护，搜索和探索实时请求 YouTube Music。
+打开 [声屿](https://ytm.531741.xyz/) 搜索、听歌、浏览歌手和专辑。网页优先使用同域的音频和封面接口，支持播放队列、切歌、进度拖动、歌词与格式选择。收藏、自建歌单、最近播放和偏好只存在当前浏览器本地。首页精选在 `public/library.js` 中维护，搜索和探索实时请求 YouTube Music。
 
-- [接口目录](https://ytm.531741.xyz/api/music) 和 [OpenAPI](https://ytm.531741.xyz/openapi.json) 保留在同一域名。`play` 返回的 `data.url` 是 Google 临时直链，网页只请求同域 `stream`。
+- [接口目录](https://ytm.531741.xyz/api/music) 和 [OpenAPI](https://ytm.531741.xyz/openapi.json) 保留在同一域名。`play` 返回的 `data.url` 是 Google 临时直链，网页优先请求同域 `stream`。
+- 站内无法播放完整音轨时，网页会尝试加载 YouTube 官方嵌入播放器。也可在歌曲菜单或「播放设置」中直接选择。此时浏览器需能直接访问 YouTube 及其媒体服务器。YouTube 禁止嵌入或要求账号验证时，可点「在 YouTube Music 打开」，使用官方站点或客户端。
 - Cloudflare Workers Builds 已连接 `Swebersmith/YouTube.js`，生产分支为 `main`。提交此目录内的修改后，Cloudflare 安装依赖、执行 `npm run check && npm test`，成功后执行 `npm run deploy`。构建记录可在 Cloudflare 的 `youtube-music-api` 服务查看。
 - 线上公开读取不使用个人账号。启用 `API_KEY` 会让内置网页的匿名请求失败。不要把密钥写入公开静态资源。
 - 播放取决于用户到站点的连通性、出口地区、曲目授权和上游验证。请在目标运营商网络实际试播。仅有搜索结果或直链并不能证明播放成功。
@@ -52,7 +53,7 @@ curl -fsS -r 0-1023 -D - -o /dev/null "$BASE/api/music/stream?id=$SONG"
 
 - `search` 返回 `data.items`，歌曲条目包括 `id`、`title`、`artists`、`album`、`thumbnail` 和 `duration`。上游未提供的字段会省略。分区详情见 `data.contents`。
 - `play` 返回临时直链 `data.url`、相对路径 `data.stream_url`、格式 `data.format`、过期时间 `data.expires` 和官方音乐页面 `data.music_url`。直链可能绑定请求 IP。使用 `new URL(data.stream_url, BASE)` 可经 Worker 转发，播放器也可以直接请求 `stream?id=歌曲ID`。
-- `play?check=true&id=歌曲ID` 增加 `data.end_accessible` 和 `data.preview_url`。前者表示本次能否读取音轨末尾，检查失败或无法判断时可能为 null。直链和分段 URL 保持原样。网页对尾段检查失败的曲目仅尝试播放可读取的前 30 秒，并标明试听。上游拒绝访问时会显示失败提示。
+- `play?check=true&id=歌曲ID` 增加 `data.end_accessible` 和 `data.preview_url`。前者表示本次能否读取音轨末尾，检查失败或无法判断时可能为 null。直链和分段 URL 保持原样。尾段不可读取时网页转到官方播放器。只有手动点「试听 30 秒」才使用 `preview_url`。检查成功也不能保证后续网络或分段始终可用。
 - `stream` 按需传输音频，支持单段 `Range` 和 `HEAD`。仅向经过校验的 `*.googlevideo.com` 媒体地址发请求。不会把调用者的授权头或 Cookie 转给媒体服务器。Worker 将上游分段转换为标准 200、206 或 416 响应。不会转码。
 - 有密钥时，HTML 的 `<audio src>` 无法自定义授权头。请通过能设置请求头的客户端或自有后端调用。不要在查询字符串中拼接密钥。
 - `data.continuation` 非空时，可把令牌作为 JSON 发送到原接口。搜索翻页只传 `continuation`，队列翻页还需原歌曲 ID，并建议带上上页的 `playlist_id`。使用 GET 时对令牌做 URL 编码。
@@ -95,7 +96,7 @@ curl -fsS "$BASE/api/music/search" -H 'Content-Type: application/json' \
 
 ## Google OAuth
 
-网页登录使用 Google OAuth 2.0 授权码流程和 PKCE，仅申请 `https://www.googleapis.com/auth/youtube.readonly`。登录后 API 会把当前用户的 Google 授权用于其 YouTube Music 请求。Google 的只读授权并不保证非公开 Music 接口接受该令牌。仍以 YouTube 的实际授权、地区、会员资格、年龄验证和曲目版权为准。
+网页登录使用 Google OAuth 2.0 授权码流程和 PKCE，仅申请 `https://www.googleapis.com/auth/youtube.readonly`。网站搜索、歌词等公开查询不使用 Google 授权。网页听歌不需要生成 API 令牌。Google 的只读授权并不保证非公开 Music 接口接受该令牌。仍以 YouTube 的实际授权、地区、会员资格、年龄验证和曲目版权为准。
 
 ### 站点管理员配置
 
@@ -109,7 +110,7 @@ npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 ```
 
-[授权状态](https://ytm.531741.xyz/api/auth/status)中 `data.configured` 为 true 表示两个设置均存在。点右上角登录，在 Google 页面完成授权。网页播放同域音频时自动使用当前会话。每次登录最多一小时，不保存刷新令牌。每个会话使用独立的 SQLite Durable Object 保存密文，到期自动清理。未配置时登录入口显示部署说明，匿名功能继续可用。
+[授权状态](https://ytm.531741.xyz/api/auth/status)中 `data.configured` 为 true 表示两个设置均存在。点右上角登录，在 Google 页面完成授权。网页播放同域音频时自动使用当前会话。若 YouTube Music 对网页登录的授权返回 401 或 403，`play`、`formats` 和 `stream` 会以匿名会话查询公开音轨。成功时响应头带 `X-Music-Access: public-fallback`，`play` 还会返回 `data.public_fallback: true`，后续按原样使用带 `public=true` 的 `stream_url` 即可。显式提供令牌、个人数据请求和写操作均不会自动降为匿名访问。每次登录最多一小时，不保存刷新令牌。每个会话使用独立的 SQLite Durable Object 保存密文，到期自动清理。未配置时登录入口显示部署说明，匿名功能继续可用。
 
 ### API 授权
 

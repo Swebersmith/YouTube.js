@@ -23,6 +23,7 @@ Platform.shim.eval = async ({ output }) => {
 
 export interface Context {
   privateSession: boolean;
+  publicFallback?: boolean;
   music: Clients.Music;
   session: Session;
   req: Request;
@@ -91,7 +92,7 @@ export async function session(req: Request, env: Bindings, admin: boolean, playb
       if (error instanceof Failure && error.code === 'YOUTUBE_HTTP') {
         const status = (error.details as {status:number}).status;
         if (status===401 || status===403) {
-          throw new Failure(status,'GOOGLE_GRANT_REJECTED','YouTube Music 未接受这次 Google 授权，或账号无权访问。');
+          throw new Failure(status,'GOOGLE_GRANT_REJECTED','YouTube Music 拒绝了此只读授权。该授权不保证获得播放权限。');
         }
       }
       throw error;
