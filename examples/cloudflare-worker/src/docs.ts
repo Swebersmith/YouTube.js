@@ -25,7 +25,7 @@ const schemas = {
   } },
   List: { type: 'object', properties: { items: { type: 'array', items: track }, continuation: { type: ['string','null'] } } },
   Playback: { type: 'object', required: ['id','url','stream_url','format'], properties: {
-    id: text, title: text, url: text, stream_url: text, expires: text, format, music_url: text, public_fallback: {type:'boolean'}, end_accessible: { type: ['boolean','null'] }, preview_url: text
+    id: text, title: text, url: text, stream_url: text, expires: text, format, music_url: text, public_fallback: {type:'boolean'}, end_accessible: { type: ['boolean','null'] }, whole_url: text, preview_url: text
   } },
   Lyrics: { type: 'object', properties: { lyrics: text, source: { type: ['string','null'] },
     lines: {type:'array',items:{type:'object',properties:{time:{type:'number',description:'起始秒数'},text}}} } },

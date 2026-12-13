@@ -21,13 +21,17 @@ export async function receiveAudio(ctx:Context, source:Source, mediaURL:(url:str
     throw new Failure(422,'SABR_UNAVAILABLE','此音轨不支持整轨分段读取。');
   }
   const signal=AbortSignal.any([ctx.req.signal,AbortSignal.timeout(20000)]);
-  let requests=0, status=0, rejected=false, received=0;
+  let requests=0, status=0, protection=0, received=0;
+  let lastSize=-1, stalled=0;
   const player=new SabrStream({
     videoId:id, serverAbrStreamingUrl:mediaURL(url).href, videoPlaybackUstreamerConfig:config,
     clientInfo:{clientName:Number(Constants.CLIENT_NAME_IDS.WEB_REMIX),clientVersion:Constants.CLIENTS.YTMUSIC.VERSION},
     formats:[buildSabrFormat(format)], poToken:ctx.session.po_token,
     fetchFunction:async (input,init)=>{
-      if (rejected || ++requests>20) throw new Error('Playback stopped');
+      stalled=lastSize===received ? stalled+1 : 0;
+      lastSize=received;
+      if (protection===3 || stalled>=3 || requests>=20) throw new Error('Playback stopped');
+      requests++;
       const target=mediaURL(input instanceof Request ? input.url : String(input));
       const res=await fetch(target,{
         method:'POST',body:init?.body,headers:{'Content-Type':'application/x-protobuf',
@@ -40,7 +44,8 @@ export async function receiveAudio(ctx:Context, source:Source, mediaURL:(url:str
   });
   const cancel=()=>{void player.abort().catch(()=>{});};
   player.on('streamProtectionStatusUpdate',event=>{
-    if (event.status===3) {rejected=true;cancel();}
+    protection=event.status??0;
+    if (protection===3) cancel();
   });
   signal.addEventListener('abort',cancel,{once:true});
   try {
@@ -56,12 +61,14 @@ export async function receiveAudio(ctx:Context, source:Source, mediaURL:(url:str
       bytes.set(chunk,received);
       received+=chunk.length;
     }
-    if (received!==size || player.isErrored || player.isAborted || rejected) throw new Error('Incomplete');
+    if (received!==size || player.isErrored || player.isAborted || protection===3) throw new Error('Incomplete');
     return new Response(bytes,{headers:{'Content-Type':format.mime_type,'Accept-Ranges':'none','X-Audio-Mode':'sabr'}});
   } catch {
     if (!player.isAborted && !player.isErrored) cancel();
-    if (rejected) throw new Failure(422,'PLAYBACK_VERIFICATION_REQUIRED','YouTube 未通过本次播放验证。');
-    throw new Failure(502,'SABR_INCOMPLETE','未收到完整分段音频。',{status,received,size,requests});
+    const details={status,received,size,requests};
+    if (protection===3) throw new Failure(422,'PLAYBACK_VERIFICATION_REQUIRED','YouTube 未通过本次播放验证。',details);
+    if (protection===2) throw new Failure(422,'PLAYBACK_VERIFICATION_PENDING','YouTube 要求进一步验证播放请求。',details);
+    throw new Failure(502,'SABR_INCOMPLETE','未收到完整分段音频。',details);
   } finally {
     signal.removeEventListener('abort',cancel);
   }

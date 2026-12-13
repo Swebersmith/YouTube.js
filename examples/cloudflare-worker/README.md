@@ -55,7 +55,9 @@ curl -fsS -r 0-1023 -D - -o /dev/null "$BASE/api/music/stream?id=$SONG"
 
 - `search` 返回 `data.items`，歌曲条目包括 `id`、`title`、`artists`、`album`、`thumbnail` 和 `duration`。上游未提供的字段会省略。分区详情见 `data.contents`。
 - `play` 返回临时直链 `data.url`、相对路径 `data.stream_url`、格式 `data.format`、过期时间 `data.expires` 和官方音乐页面 `data.music_url`。直链可能绑定请求 IP。使用 `new URL(data.stream_url, BASE)` 可经 Worker 转发，播放器也可以直接请求 `stream?id=歌曲ID`。
-- `play?check=true&id=歌曲ID` 增加 `data.end_accessible` 和 `data.preview_url`。前者表示本次能否读取音轨末尾，检查失败或无法判断时可能为 null。直链和分段 URL 保持原样。尾段不可读取时，网页自动模式会尝试其他兼容音频格式。只有手动点「试听 30 秒」才使用 `preview_url`。检查成功也不能保证后续网络或分段始终可用。
+- `play?check=true&id=歌曲ID` 增加 `data.end_accessible`、`data.whole_url` 和 `data.preview_url`。尾段检查仅验证最后 1 KiB，无法判断时为 null。直链和分段 URL 保持原样。尾段检查未通过时，网页先尝试 `whole_url` 并核对实际字节数。自动模式还可尝试其他兼容音频格式。只有手动点「试听 30 秒」才使用 `preview_url`。检查成功也不能保证后续网络或分段始终可用。
+- `stream?whole=true&id=歌曲ID&itag=音轨编号` 单次请求完整音轨。请使用 GET，不带 Range 和 preview。优先按原始地址顺序读取或请求整段（上限 16 MiB）。如果无法取得完整响应且 Music 提供 SABR 配置，Worker 尝试同一播放会话的非 DRM 音频分段（上限 8 MiB）。SABR 仅在各段合计长度与元数据一致后才返回。网页会在设备内存中核对整轨长度并播放，切歌时释放。
+- `PLAYBACK_VERIFICATION_PENDING` 和 `PLAYBACK_VERIFICATION_REQUIRED` 表示 YouTube 仍要求验证或已拒绝请求。只读 OAuth 不能保证通过这项验证。上游不提供完整媒体时，接口会返回错误，不用试听片段代替。流式响应仍可能因网络中断而失败，调用方需核对字节总数。
 - `stream` 按需传输音频，支持单段 `Range` 和 `HEAD`。仅向经过校验的 `*.googlevideo.com` 媒体地址发请求。不会把调用者的授权头或 Cookie 转给媒体服务器。Worker 将上游分段转换为标准 200、206 或 416 响应。不会转码。
 - 有密钥时，HTML 的 `<audio src>` 无法自定义授权头。请通过能设置请求头的客户端或自有后端调用。不要在查询字符串中拼接密钥。
 - `data.continuation` 非空时，可把令牌作为 JSON 发送到原接口。搜索翻页只传 `continuation`，队列翻页还需原歌曲 ID，并建议带上上页的 `playlist_id`。使用 GET 时对令牌做 URL 编码。

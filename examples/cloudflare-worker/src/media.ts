@@ -71,8 +71,9 @@ function mediaURL(value: string) {
   return url;
 }
 
-async function resolveTrack(ctx: Context, input: Selection) {
-  const { info, data, tracks, playerError } = await getMedia(ctx, input, true);
+type Media = Awaited<ReturnType<typeof getMedia>>;
+async function resolveTrack(ctx: Context, input: Selection, media?: Media) {
+  const { info, data, tracks, playerError } = media ?? await getMedia(ctx, input, true);
   let selected: Misc.Format;
   try {
     selected = FormatUtils.chooseFormat({ format: 'any', ...input, type: 'audio' },
@@ -202,7 +203,7 @@ export async function play(ctx: Context, { check, ...input }: Selection & { chec
     : { ...result, format };
   if (!check) return selected;
   const end_accessible = await checkEnd(ctx, result).catch(() => null);
-  return { ...selected, end_accessible, preview_url: selected.stream_url + '&preview=true' };
+  return { ...selected, end_accessible, whole_url: selected.stream_url + '&whole=true', preview_url: selected.stream_url + '&preview=true' };
 }
 
 export async function dash(ctx: Context, input: Selection) {
@@ -231,13 +232,15 @@ function byteRange(header: string | null, length: number) {
 
 // A failed seek does not prove sequential access is unavailable. Let clients
 // fetch one complete response and verify its byte count before playback.
-async function wholeTrack(ctx:Context, selected:Awaited<ReturnType<typeof resolveTrack>>) {
+async function wholeTrack(ctx:Context, input:Selection) {
+  const media=await getMedia(ctx,input,true);
+  const selected=await resolveTrack(ctx,input,media);
   const size=Number(selected.format.content_length);
   if (!Number.isSafeInteger(size) || size<=0 || size>16*1024*1024) {
     throw new Failure(422,'SIZE_UNSUPPORTED','请使用分段播放。');
   }
   const headers = new Headers(Constants.STREAM_HEADERS);
-  const signal = AbortSignal.any([ctx.req.signal,AbortSignal.timeout(25000)]);
+  const signal = ctx.req.signal;
   const attempts: {mode:string;status:number;length:number|null}[] = [];
   for (const mode of ['get','range']) {
     let target=mediaURL(selected.url);
@@ -273,7 +276,7 @@ async function wholeTrack(ctx:Context, selected:Awaited<ReturnType<typeof resolv
   }
   // SABR is negotiated in a fresh /player response, never persisted in the
   // anonymous URL cache. A denial here must not be converted into a preview.
-  const {info,data,tracks}=await getMedia(ctx,{id:selected.id},true);
+  const {info,data,tracks}=media;
   const config=info.player_config?.media_common_config?.media_ustreamer_request_config?.video_playback_ustreamer_config;
   const format=tracks.find(f=>f.itag===selected.format.itag && !f.drm_families?.length);
   if (format && config && data.server_abr_streaming_url && !info.basic_info.is_live && ctx.session.player) {
@@ -291,8 +294,8 @@ export async function stream(ctx: Context, input: Selection, download = false, p
   if (whole && (preview || range || ctx.req.method==='HEAD')) {
     throw new Failure(400,'CONFLICTING_MODE','整轨读取不支持试听、HEAD 或 Range。');
   }
+  if (whole) return wholeTrack(ctx,input);
   const selected = await select(ctx, input);
-  if (whole) return wholeTrack(ctx,selected);
   const { format } = selected;
   let source = mediaURL(selected.url);
   const sourceLength = Number(format.content_length);

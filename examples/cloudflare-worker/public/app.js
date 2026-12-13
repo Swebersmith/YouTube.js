@@ -1,3 +1,4 @@
+import {wholeAudio} from './playback.js';
 import { lyricView } from './lyrics.js';
 import { accountPanel } from './account.js';
 import { icon } from './icons.js';
@@ -275,7 +276,7 @@ function useAudio(path, sample=false) {
   waiting=true;
   audio.src=src.href;
   updatePlay();
-  if(sample || objectURL)$('#current b').insertAdjacentHTML('afterbegin','<span class="sample">'+(sample?'试听':'本地')+'</span>');
+  if(sample || (objectURL && localFiles.has(current.id)))$('#current b').insertAdjacentHTML('afterbegin','<span class="sample">'+(sample?'试听':'本地')+'</span>');
   requestPlay();
 }
 function chooseFile(t,tracks) {
@@ -312,29 +313,34 @@ async function start(t, tracks=queue, at=null) {
   const params={id:t.id,check:'true'};
   if(format!=='any')params.format=format;
   playAbort=new AbortController();
-  const signal=AbortSignal.any([playAbort.signal,AbortSignal.timeout(18000)]);
+  const signal=AbortSignal.any([playAbort.signal,AbortSignal.timeout(35000)]);
   let problem='站内音频暂时不可用，请稍后重试。';
   try {
     let data=await api('play',params,signal);
-    if(version!==playRevision)return;
-    if(data.end_accessible===false) {
-      sampleUrl=data.preview_url;
-      problem='暂时无法获取完整音轨。';
-      // Prefer a complete second encoding over a truncated primary one.
-      if(preferred==='auto') {
-        const alt=data.format.mime_type?.startsWith('audio/webm')?'mp4':'webm';
-        if((alt==='mp4'||webm) && audio.canPlayType('audio/'+alt)) {
-          const other=await api('play',{...params,format:alt},signal);
-          if(version!==playRevision)return;
-          if(other.end_accessible===true)data=other;
-        }
+    for(let attempt=0;attempt<2;attempt++) {
+      if(version!==playRevision)return;
+      if(data.end_accessible===true)return useAudio(data.stream_url);
+      problem='媒体服务器未提供完整音轨。';
+      sampleUrl ||= data.preview_url;
+      const blob=await wholeAudio(data,signal);
+      if(version!==playRevision)return;
+      if(blob) {
+        objectURL=URL.createObjectURL(blob);
+        return useAudio(objectURL);
       }
-      if(data.end_accessible===false)return unavailable(problem);
+      if(data.end_accessible==null)return useAudio(data.stream_url);
+      if(attempt || preferred!=='auto')break;
+      const alt=data.format.mime_type?.startsWith('audio/webm')?'mp4':'webm';
+      if((alt==='webm' && !webm) || !audio.canPlayType('audio/'+alt))break;
+      data=await api('play',{...params,format:alt},signal);
     }
-    useAudio(data.stream_url);
+    unavailable(problem);
   } catch(error) {
     if(version!==playRevision)return;
-    if(!sampleUrl && error.code==='NOT_PLAYABLE')problem='YouTube 暂未授权站内播放此曲。';
+    if(error.code==='PLAYBACK_VERIFICATION_REQUIRED')problem='YouTube 拒绝了本次整曲播放验证。';
+    if(error.code==='PLAYBACK_VERIFICATION_PENDING')problem='YouTube 要求进一步验证，暂时无法播放整首。';
+    if(error.code==='NOT_PLAYABLE')problem='YouTube 暂未授权站内播放此曲。';
+    if(error.code==='RATE_LIMITED')problem='请求过于频繁，请稍后重试。';
     unavailable(problem);
   }
 }
@@ -402,9 +408,10 @@ audio.addEventListener('durationchange',updateProgress);
 audio.addEventListener('ended',()=>{if(!preview)step(1);});
 audio.addEventListener('error',()=>{
   if(!audio.error || !audio.src)return;
-  if(objectURL)localFiles.delete(current.id);
+  const local=objectURL && localFiles.has(current.id);
+  if(local)localFiles.delete(current.id);
   if(preview)sampleUrl='';
-  unavailable(objectURL?'本地文件无法播放，请换一个音频。':'此音轨暂时无法播放。');
+  unavailable(local?'本地文件无法播放，请换一个音频。':'此音轨暂时无法播放。');
 });
 function seek(seconds) {
   if(preview && seconds>=30){toast('试听只能跳转到前 30 秒');return false;}
