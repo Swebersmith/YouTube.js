@@ -244,3 +244,21 @@ test('timed lyrics select a matching version, parse offsets and fallback to Musi
     assert.equal((await data(path+'300',{},site)).lyrics,'fixture line');
   } finally { await site.close(); }
 });
+
+test('whole track accepts only exact sequential audio and rejects incomplete or mixed modes',async()=>{
+  const path='/api/music/stream?id='+id+'&whole=true';
+  const full=await app.fetch(path);
+  assert.equal(full.status,200);
+  assert.equal(await full.text(),'012345678');
+  assert.equal(full.headers.get('set-cookie'),null);
+  assert.equal((await app.fetch(path+'&preview=true')).status,400);
+  assert.equal((await app.fetch(path,{headers:{range:'bytes=0-'}})).status,400);
+  const normal=upstream([]);
+  const truncated=runtime(req=>new URL(req.url).hostname.endsWith('.googlevideo.com')
+    ? new Response('012',{headers:{'Content-Type':'audio/mp4','Content-Length':'3'}}):normal(req));
+  try {
+    const res=await truncated.fetch(path);
+    assert.equal(res.status,502);
+    assert.equal((await res.json()).error.code,'FULL_TRACK_UNAVAILABLE');
+  }finally{await truncated.close();}
+});

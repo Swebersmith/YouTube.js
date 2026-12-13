@@ -101,7 +101,7 @@ async function resolveTrack(ctx: Context, input: Selection) {
 }
 
 export async function formats(ctx: Context, input: Selection) {
-  const { info, data, tracks } = await getMedia(ctx, input);
+  const { info, data, tracks } = await getMedia(ctx, input, true);
   const describe = (track: Misc.Format) => {
     const { url, cipher, signature_cipher, ...details } = track;
     return { ...details, has_address: hasAddress(track) };
@@ -228,12 +228,61 @@ function byteRange(header: string | null, length: number) {
   return { start, end };
 }
 
-export async function stream(ctx: Context, input: Selection, download = false, preview = false) {
+// A failed seek does not prove sequential access is unavailable. Let clients
+// fetch one complete response and verify its byte count before playback.
+async function wholeTrack(ctx:Context, selected:Awaited<ReturnType<typeof resolveTrack>>) {
+  const size=Number(selected.format.content_length);
+  if (!Number.isSafeInteger(size) || size<=0 || size>16*1024*1024) {
+    throw new Failure(422,'SIZE_UNSUPPORTED','请使用分段播放。');
+  }
+  const headers = new Headers(Constants.STREAM_HEADERS);
+  const signal = AbortSignal.any([ctx.req.signal,AbortSignal.timeout(25000)]);
+  const attempts: {mode:string;status:number;length:number|null}[] = [];
+  for (const mode of ['get','range']) {
+    let target=mediaURL(selected.url);
+    for (let hop=0;hop<4;hop++) {
+      if (mode==='range') target.searchParams.set('range','0-'+(size-1));
+      const response=await fetch(target,{headers,signal,redirect:'manual'});
+      const location=response.headers.get('location');
+      if (response.status>=300 && response.status<400 && location) {
+        await response.body?.cancel();
+        target=mediaURL(new URL(location,target).href);
+        continue;
+      }
+      const type=response.headers.get('content-type') || '';
+      const length=response.headers.get('content-length');
+      const part=response.headers.get('content-range');
+      if (response.body && (response.status===200 || response.status===206)
+        && /^(audio\/|application\/octet-stream)/i.test(type)
+        && (length===null || Number(length)===size) && (part===null ? response.status===200 : part===`bytes 0-${size-1}/${size}`)) {
+        let body=response.body;
+        if (length===null) {
+          const pipe=new FixedLengthStream(size);
+          void body.pipeTo(pipe.writable,{signal}).catch(()=>{});
+          body=pipe.readable;
+        }
+        return new Response(body,{headers:{'Content-Type':selected.format.mime_type,
+          'Content-Length':String(size),'Accept-Ranges':'none','X-Audio-Mode':mode}});
+      }
+      attempts.push({mode,status:response.status,length:length===null?null:Number(length)});
+      await response.body?.cancel();
+      if (response.status===429) throw new Failure(429,'RATE_LIMITED','媒体服务限流，请稍后重试。');
+      break;
+    }
+  }
+  throw new Failure(502,'FULL_TRACK_UNAVAILABLE','媒体服务器未提供完整音轨。',{size,attempts});
+}
+
+export async function stream(ctx: Context, input: Selection, download = false, preview = false, whole = false) {
   const range = ctx.req.headers.get('Range');
   if (range !== null && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) {
     throw new Failure(416, 'INVALID_RANGE', '仅支持单个字节范围。');
   }
+  if (whole && (preview || range || ctx.req.method==='HEAD')) {
+    throw new Failure(400,'CONFLICTING_MODE','整轨读取不支持试听、HEAD 或 Range。');
+  }
   const selected = await select(ctx, input);
+  if (whole) return wholeTrack(ctx,selected);
   const { format } = selected;
   let source = mediaURL(selected.url);
   const sourceLength = Number(format.content_length);
