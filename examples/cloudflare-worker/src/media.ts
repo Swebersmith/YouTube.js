@@ -1,3 +1,4 @@
+import {receiveAudio} from './sabr';
 import { z } from 'zod';
 import { Constants, FormatUtils, type Context, loadPlayer, type Misc, Utils, YTMusic } from './youtube';
 import { Failure } from './http';
@@ -269,6 +270,15 @@ async function wholeTrack(ctx:Context, selected:Awaited<ReturnType<typeof resolv
       if (response.status===429) throw new Failure(429,'RATE_LIMITED','媒体服务限流，请稍后重试。');
       break;
     }
+  }
+  // SABR is negotiated in a fresh /player response, never persisted in the
+  // anonymous URL cache. A denial here must not be converted into a preview.
+  const {info,data,tracks}=await getMedia(ctx,{id:selected.id},true);
+  const config=info.player_config?.media_common_config?.media_ustreamer_request_config?.video_playback_ustreamer_config;
+  const format=tracks.find(f=>f.itag===selected.format.itag && !f.drm_families?.length);
+  if (format && config && data.server_abr_streaming_url && !info.basic_info.is_live && ctx.session.player) {
+    const url=await ctx.session.player.decipher(data.server_abr_streaming_url);
+    return receiveAudio(ctx,{id:selected.id,url,config,format},mediaURL);
   }
   throw new Failure(502,'FULL_TRACK_UNAVAILABLE','媒体服务器未提供完整音轨。',{size,attempts});
 }

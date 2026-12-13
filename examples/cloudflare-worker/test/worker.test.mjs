@@ -262,3 +262,32 @@ test('whole track accepts only exact sequential audio and rejects incomplete or 
     assert.equal((await res.json()).error.code,'FULL_TRACK_UNAVAILABLE');
   }finally{await truncated.close();}
 });
+
+test('Music SABR stops on provider verification rejection and uses no browser credentials',async()=>{
+  const normal=upstream([]);
+  const requests=[];
+  const site=runtime(async req=>{
+    const url=new URL(req.url);
+    if (url.hostname==='test.googlevideo.com') {
+      if(url.pathname!=='/sabr')return new Response(null,{status:403});
+      requests.push(req);
+      // UMP stream protection status part, length 2, status REJECTED.
+      return new Response(new Uint8Array([58,2,8,3]),{headers:{'Content-Type':'application/vnd.yt-ump'}});
+    }
+    const res=await normal(req);
+    if (!url.pathname.endsWith('/player'))return res;
+    const result=await res.json();
+    result.streamingData.serverAbrStreamingUrl='https://test.googlevideo.com/sabr';
+    result.playerConfig={mediaCommonConfig:{mediaUstreamerRequestConfig:{videoPlaybackUstreamerConfig:'CAI='}}};
+    return Response.json(result);
+  });
+  try {
+    const r=await site.fetch('/api/music/stream?id='+id+'&whole=true',{headers:{cookie:'private=secret'}});
+    const error=(await r.json()).error;
+    assert.equal(error.code,'PLAYBACK_VERIFICATION_REQUIRED',JSON.stringify(error));
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].method,'POST');
+    assert.equal(requests[0].headers.get('authorization'),null);
+    assert.equal(requests[0].headers.get('cookie'),null);
+  }finally{await site.close();}
+});
